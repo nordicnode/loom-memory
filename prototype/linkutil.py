@@ -131,7 +131,13 @@ ATTR_SYNONYMS = {
     "headquarters": ["headquartered", "headquarters", "hq", "based"],
     "headquarter": ["headquartered", "headquarters", "hq", "based"],
     "salary": ["salary", "pay", "paid", "earn", "income", "wage"],
-    "city": ["city", "live", "lives", "located"],
+    "city": ["city", "live", "lives", "located", "reside", "resides"],
+    "location": ["where", "located", "live", "lives", "reside", "based"],
+    "home": ["where", "live", "lives", "from", "reside"],
+    "residence": ["where", "live", "lives", "reside", "located"],
+    "description": ["what is", "description", "about"],
+    "type": ["what is", "type", "kind"],
+    "kind": ["what is", "type", "kind"],
 }
 
 
@@ -157,22 +163,17 @@ def parse_attr_for(q, attrs):
     def uniq(pred):
         hits = [i for i, a in enumerate(attrs) if pred(a)]
         return hits[0] if len(hits) == 1 else -1
-    # intent: death
+    # intent rules are authoritative: if the intended attribute is not in
+    # the store, abstain (-1) instead of substituting another attribute.
     if qtoks & {"die", "died", "death", "dead", "passed"}:
-        r = uniq(lambda a: "death" in _attr_tokens(a) or "die" in a.lower())
-        if r >= 0: return r
-    # intent: born when/year/date -> birth-year/dob; where+born -> birthplace
+        return uniq(lambda a: "death" in _attr_tokens(a) or "die" in a.lower())
     if "born" in qtoks:
         if qtoks & {"when", "year", "date"}:
-            r = uniq(lambda a: a.lower() == "dob" or ("birth" in _attr_tokens(a) and "year" in _attr_tokens(a)))
-            if r >= 0: return r
-        elif "where" in qtoks:
-            r = uniq(lambda a: "birthplace" in _attr_tokens(a) or a.lower() == "birthplace")
-            if r >= 0: return r
-    # intent: living / profession / occupation
+            return uniq(lambda a: a.lower() == "dob" or ("birth" in _attr_tokens(a) and "year" in _attr_tokens(a)))
+        if "where" in qtoks:
+            return uniq(lambda a: "birthplace" in _attr_tokens(a) or a.lower() == "birthplace")
     if qtoks & {"living", "profession", "occupation"} or "for a living" in ql:
-        r = uniq(lambda a: bool(set(_attr_tokens(a)) & {"profession", "occupation", "primaryprofession"}))
-        if r >= 0: return r
+        return uniq(lambda a: bool(set(_attr_tokens(a)) & {"profession", "occupation", "primaryprofession"}))
     # scoring fallback: distinctive attr tokens (shared tokens like 'year' score 0)
     all_toks = [set(_attr_tokens(a)) for a in attrs]
     scores = []
@@ -245,7 +246,7 @@ def find_entity(q, linker, attrs=None):
         for i in range(len(raw)-L+1):
             if L == 1 and normalize(raw[i]) in STOPWORDS:
                 continue  # template words must never link ("work" -> Sahle-Work bug)
-            if L == 1 and not raw[i][:1].isupper():
+            if L == 1 and " " not in normalize(raw[i]) and not raw[i][:1].isupper():
                 # lowercase single token: only if a distinctive unique name token
                 tok = normalize(raw[i])
                 if len(tok) < 4 or len(linker.token_persons(tok)) != 1:

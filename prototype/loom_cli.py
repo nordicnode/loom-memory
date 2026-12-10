@@ -60,7 +60,17 @@ def cmd_delete(args):
 
 
 def cmd_update(args):
-    return emit(loom_core.update_fact(args.store, args.entity, args.attr, args.value), args.pretty)
+    return emit(loom_core.update_fact(args.store, args.entity, args.attr, args.value,
+                                      create_entity=args.create_entity,
+                                      create_attribute=args.create_attribute), args.pretty)
+
+
+def cmd_add_entity(args):
+    return emit(loom_core.add_entity(args.store, args.name), args.pretty)
+
+
+def cmd_add_attribute(args):
+    return emit(loom_core.add_attribute(args.store, args.attribute), args.pretty)
 
 
 def cmd_stats(args):
@@ -149,7 +159,17 @@ def main(argv=None):
     pu = sub.add_parser("update", help="persistent single-fact update (path-copying)")
     pu.add_argument("--store", required=True); pu.add_argument("--entity", required=True)
     pu.add_argument("--attr", required=True); pu.add_argument("--value", required=True)
+    pu.add_argument("--create-entity", action="store_true", help="add the entity first if unknown")
+    pu.add_argument("--create-attribute", action="store_true", help="add the attribute first if unknown")
     pu.set_defaults(fn=cmd_update)
+
+    pae = sub.add_parser("add-entity", help="append a new entity (rebuild only at bit capacity)")
+    pae.add_argument("--store", required=True); pae.add_argument("--name", required=True)
+    pae.set_defaults(fn=cmd_add_entity)
+
+    paa = sub.add_parser("add-attribute", help="append a new attribute (rebuild only at bit capacity)")
+    paa.add_argument("--store", required=True); paa.add_argument("--attribute", required=True)
+    paa.set_defaults(fn=cmd_add_attribute)
 
     pdel = sub.add_parser("delete", help="delete a fact (tombstone; old roots keep it)")
     pdel.add_argument("--store", required=True); pdel.add_argument("--entity", required=True); pdel.add_argument("--attr", required=True)

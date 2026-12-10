@@ -51,7 +51,7 @@ r = c.call("ping")
 check("ping", r["result"] == {})
 r = c.call("tools/list")
 names = [t["name"] for t in r["result"]["tools"]]
-check("tools/list has 8 loom tools", len(names) == 8 and "loom_query_text" in names and "loom_delete" in names)
+check("tools/list has 10 loom tools", len(names) == 10 and "loom_query_text" in names and "loom_add_entity" in names)
 qt = [t for t in r["result"]["tools"] if t["name"] == "loom_query_text"][0]
 check("query_text schema requires store+question", qt["inputSchema"]["required"] == ["store_path", "question"])
 
@@ -72,6 +72,12 @@ r = c.tool("loom_query", {"store_path": store, "entity": "Lyon", "attribute": "p
 check("deleted fact -> missing-fact abstention", r["result"]["structuredContent"].get("how") == "missing-fact")
 r = c.tool("loom_query", {"store_path": store, "entity": "Lyon", "attribute": "population", "root": 0})
 check("old root still returns deleted value", r["result"]["structuredContent"].get("value") == "520000")
+r = c.tool("loom_add_entity", {"store_path": store, "name": "New Person"})
+check("add_entity via mcp", r["result"]["structuredContent"].get("added") is True)
+r = c.tool("loom_update", {"store_path": store, "entity": "New Person", "attribute": "dob", "value": "1990", "create_attribute": True})
+check("update creates attribute via mcp", r["result"]["structuredContent"].get("updated") is True)
+r = c.tool("loom_query_text", {"store_path": store, "question": "When was New Person born?"})
+check("query created dob fact", r["result"]["structuredContent"].get("value") == "1990")
 r = c.tool("loom_stats", {"store_path": store})
 check("stats via mcp", r["result"]["structuredContent"].get("facts") == 3)
 r = c.tool("loom_list_stores", {"root": tmp})

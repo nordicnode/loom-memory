@@ -104,10 +104,25 @@ TOOLS = {
         "Persistent single-fact update in a LOOM store (path-copying; old "
         "versions remain valid in-process). Returns the new value and the "
         "number of new lattice nodes created.",
-        _schema({"store_path": _str(), "entity": _str(), "attribute": _str(), "value": _str()},
+        _schema({"store_path": _str(), "entity": _str(), "attribute": _str(), "value": _str(),
+                 "create_entity": {"type": "boolean", "description": "add the entity first if unknown"},
+                 "create_attribute": {"type": "boolean", "description": "add the attribute first if unknown"}},
                 ["store_path", "entity", "attribute", "value"]),
         lambda a: loom_core.update_fact(
-            check_path(a["store_path"], "store_path"), a["entity"], a["attribute"], a["value"]),
+            check_path(a["store_path"], "store_path"), a["entity"], a["attribute"], a["value"],
+            create_entity=bool(a.get("create_entity")), create_attribute=bool(a.get("create_attribute"))),
+    ),
+    "loom_add_entity": (
+        "Append a new entity to a store without recompiling (rebuilds only "
+        "when entity-bit capacity is exhausted; duplicates are detected).",
+        _schema({"store_path": _str(), "name": _str()}, ["store_path", "name"]),
+        lambda a: loom_core.add_entity(check_path(a["store_path"], "store_path"), a["name"]),
+    ),
+    "loom_add_attribute": (
+        "Append a new attribute to a store's schema without recompiling "
+        "(rebuilds only when attribute-bit capacity is exhausted).",
+        _schema({"store_path": _str(), "attribute": _str()}, ["store_path", "attribute"]),
+        lambda a: loom_core.add_attribute(check_path(a["store_path"], "store_path"), a["attribute"]),
     ),
     "loom_delete": (
         "Delete a fact from a LOOM store (tombstone; earlier temporal roots "

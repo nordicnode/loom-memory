@@ -14,17 +14,50 @@ from linkutil import (Linker2, build_csr, find_entity,
                       load_persisted_linker, normalize, trigrams)
 
 
+_LOCK_HELD = {}
+
+
 @contextmanager
 def _store_lock(store):
-    """Exclusive advisory lock serialising writers (update/delete/ingest saves)."""
+    """Exclusive advisory lock serialising writers (update/delete/ingest saves).
+    Reentrant within one process (rebuild paths nest locks)."""
+    key = os.path.realpath(store)
+    if key in _LOCK_HELD:
+        _LOCK_HELD[key] += 1
+        try:
+            yield
+        finally:
+            _LOCK_HELD[key] -= 1
+        return
     os.makedirs(store, exist_ok=True)
     fd = open(os.path.join(store, ".lock"), "a+")
     try:
         fcntl.flock(fd.fileno(), fcntl.LOCK_EX)
+        _LOCK_HELD[key] = 1
         yield
     finally:
+        _LOCK_HELD.pop(key, None)
         fcntl.flock(fd.fileno(), fcntl.LOCK_UN)
         fd.close()
+
+
+def _write_linker_files(store, names):
+    """Write persons.tsv + CSR linker.json for a name list (store format v2)."""
+    norms = [normalize(n) for n in names]
+    with open(os.path.join(store, "persons.tsv"), "w", encoding="utf-8") as f:
+        for nm, nn in zip(names, norms):
+            f.write(f"{nm}\t{nn}\n")
+    ex_idx, tok_idx, tri_idx = defaultdict(list), defaultdict(list), defaultdict(list)
+    for i, nm in enumerate(norms):
+        ex_idx[nm].append(i)
+        for t in sorted(set(nm.split())): tok_idx[t].append(i)
+        for t in sorted(trigrams(nm)): tri_idx[t].append(i)
+    def csr_json(d):
+        v, off, ids = build_csr(d)
+        return {"vocab": v, "offsets": off, "ids": ids}
+    with open(os.path.join(store, "linker.json"), "w", encoding="utf-8") as f:
+        json.dump({"exact": csr_json(ex_idx), "token": csr_json(tok_idx), "tri": csr_json(tri_idx)}, f, ensure_ascii=False)
+    return norms
 
 
 def _write_manifest(store, man):
@@ -167,14 +200,6 @@ def _build_store(people, attrs, store, max_persons=None, source_csv=None):
     lat = Lattice(depth).build(keys, vals)
     os.makedirs(store, exist_ok=True)
     norms = [normalize(e["name"]) for e in persons]
-    ex_idx, tok_idx, tri_idx = defaultdict(list), defaultdict(list), defaultdict(list)
-    for i, nm in enumerate(norms):
-        ex_idx[nm].append(i)
-        for t in sorted(set(nm.split())): tok_idx[t].append(i)
-        for t in sorted(trigrams(nm)): tri_idx[t].append(i)
-    def csr_json(d):
-        v, off, ids = build_csr(d)
-        return {"vocab": v, "offsets": off, "ids": ids}
     man = {"format": 2, "depth": depth, "ent_bits": ent_bits, "attr_bits": attr_bits,
            "attrs": attrs, "n_persons": len(persons),
            "persons_file": "persons.tsv", "linker_file": "linker.json",
@@ -188,11 +213,7 @@ def _build_store(people, attrs, store, max_persons=None, source_csv=None):
         amb_path = os.path.join(store, "ambiguous.npy")
         np.save(amb_path + ".tmp.npy", np.array(sorted(ambiguous_keys), dtype=np.uint64))
         os.replace(amb_path + ".tmp.npy", amb_path)
-        with open(os.path.join(store, "persons.tsv"), "w", encoding="utf-8") as f:
-            for e, nm in zip(persons, norms):
-                f.write(f"{e['name']}\t{nm}\n")
-        with open(os.path.join(store, "linker.json"), "w", encoding="utf-8") as f:
-            json.dump({"exact": csr_json(ex_idx), "token": csr_json(tok_idx), "tri": csr_json(tri_idx)}, f, ensure_ascii=False)
+        _write_linker_files(store, [e["name"] for e in persons])
         _write_manifest(store, man)
     return {"ok": True, "store": store, "persons": len(persons), "facts": int(len(keys)),
             "depth": depth, "bytes_per_fact": man["bytes_per_fact"], "ambiguous_facts": ambiguous}
@@ -398,9 +419,21 @@ def _mutate(store, entity, attr, code, expect_present=False):
         return result, man, lat, ent, attr, key
 
 
-def update_fact(store, entity, attr, value):
+def update_fact(store, entity, attr, value, create_entity=False, create_attribute=False):
     man0, _ = load_store(store)
-    attr = _canonical_attr(man0, attr)
+    try:
+        attr = _canonical_attr(man0, attr)
+    except ValueError:
+        if not create_attribute:
+            raise
+        add_attribute(store, attr)
+        man0, _ = load_store(store)
+        attr = _canonical_attr(man0, attr)
+    if create_entity:
+        linker0 = load_persisted_linker(store, man0)
+        ent0, how0 = linker0.link(entity)
+        if ent0 is None and how0 == "abstain":
+            add_entity(store, entity)
     if attr == "dob":
         try: code = int(value)
         except ValueError: raise ValueError(f"dob value must be a year integer, got {value!r}")
@@ -439,6 +472,87 @@ def delete_fact(store, entity, attr):
            "attribute": result["attribute"], "previous_value": result.get("previous_value"),
            "nodes_added": result["nodes_added"], "root_index": result.get("root_index")}
     return out
+
+
+
+def _store_names(store, man):
+    if man.get("format", 1) >= 2:
+        names = []
+        with open(os.path.join(store, man.get("persons_file", "persons.tsv")), encoding="utf-8") as f:
+            for line in f:
+                names.append(line.rstrip("\n").split("\t")[0])
+        return names
+    return list(man.get("persons", []))
+
+
+def _rebuild_store(store, man, lat, extra_person=None, extra_attr=None):
+    """Rebuild the whole store from currently-live facts (latest root) with
+    recomputed bit widths. Used when entity/attribute capacity is exceeded.
+    Temporal root history resets (documented in the returned summary)."""
+    names = _store_names(store, man)
+    people = {}
+    for idx, name in enumerate(names):
+        e = {"name": name}
+        for a in man["attrs"]:
+            v = do_lookup(man, lat, idx, a)
+            if v is not None:
+                e[a] = {v}
+        people[f"e{idx}"] = e
+    if extra_person:
+        people[f"e{len(names)}"] = {"name": extra_person}
+    attrs = list(man["attrs"]) + ([extra_attr] if extra_attr else [])
+    summary = _build_store(people, attrs, store, None, source_csv=man.get("source_csv"))
+    summary["rebuilt"] = True
+    summary["history_reset"] = True
+    return summary
+
+
+def add_entity(store, name):
+    """Append a new entity without recompiling when bit capacity allows;
+    rebuild (with reset temporal history) only when capacity is exceeded."""
+    with _store_lock(store):
+        man = json.load(open(os.path.join(store, "manifest.json"), encoding="utf-8"))
+        names = _store_names(store, man)
+        norm = normalize(name)
+        for i, n in enumerate(names):
+            if normalize(n) == norm:
+                return {"added": False, "how": "exists", "entity": n, "index": i}
+        if len(names) < (1 << int(man["ent_bits"])):
+            new_names = names + [name]
+            if man.get("format", 1) >= 2:
+                _write_linker_files(store, new_names)
+            else:
+                man["persons"] = new_names
+            man["n_persons"] = len(new_names)
+            _write_manifest(store, man)
+            return {"added": True, "entity": name, "index": len(names), "rebuilt": False}
+        man2, lat = load_store(store)
+        summary = _rebuild_store(store, man, lat, extra_person=name)
+        man3 = json.load(open(os.path.join(store, "manifest.json"), encoding="utf-8"))
+        names3 = _store_names(store, man3)
+        idx = next((i for i, n in enumerate(names3) if normalize(n) == norm), None)
+        return {"added": True, "entity": name, "index": idx, "rebuilt": True, "summary": summary}
+
+
+def add_attribute(store, attr):
+    """Append a new attribute (empty vocab) without recompiling when the
+    attribute-bit capacity allows; rebuild only when it is exhausted."""
+    with _store_lock(store):
+        man = json.load(open(os.path.join(store, "manifest.json"), encoding="utf-8"))
+        low = {a.lower(): a for a in man["attrs"]}
+        if attr.lower() in low:
+            return {"added": False, "how": "exists", "attribute": low[attr.lower()],
+                    "index": man["attrs"].index(low[attr.lower()])}
+        if len(man["attrs"]) < (1 << int(man["attr_bits"])):
+            man["attrs"].append(attr)
+            man["vocab"][attr] = []
+            _write_manifest(store, man)
+            return {"added": True, "attribute": attr, "index": len(man["attrs"]) - 1, "rebuilt": False}
+        man2, lat = load_store(store)
+        summary = _rebuild_store(store, man, lat, extra_attr=attr)
+        man3 = json.load(open(os.path.join(store, "manifest.json"), encoding="utf-8"))
+        return {"added": True, "attribute": attr, "index": man3["attrs"].index(attr),
+                "rebuilt": True, "summary": summary}
 
 
 def store_stats(store):

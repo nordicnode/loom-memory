@@ -40,6 +40,9 @@ Bring your own facts — a CSV of triples, or simple prose:
 ./loom ingest-text --text notes.txt --store ./docstore       # "X was born in Y." style lines
 ./loom query --store ./mystore --entity "Ada Lovelace" --attr employer
 ./loom update --store ./mystore --entity "Lyon" --attr population --value 535000
+./loom delete --store ./mystore --entity "Lyon" --attr population     # tombstone; --root N on query reads old versions
+./loom add-entity --store ./mystore --name "New Person"               # schema grows incrementally (rebuild only at capacity)
+./loom add-attribute --store ./mystore --attribute dob
 ```
 
 Dependencies: Python 3.10+ with numpy. The C engine and GPU kernels are optional extras (see below).

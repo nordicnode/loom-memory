@@ -86,3 +86,25 @@ make bench-quick                              # smoke benchmark
 14. **Per-invocation linker rebuild + JSON name-list manifest** remain the
     top scaling friction (0.27 s CLI query at 20k names, mostly startup);
     binary store format is the #1 next improvement (E2E_REPORT.md).
+
+## v9 findings (hard real-world pass, from external/agent use + IMDb eval)
+
+15. **Sparse-store fabrication (critical, fixed):** absent keys inside a
+    collapsed pure segment returned a neighbour's value with `how=exact`.
+    Builders now collapse only fully-populated segments; missing facts
+    surface as `missing-fact` abstentions. Regression tests in
+    test_loom/test_fast.
+16. **Router substituted wrong attributes** on generic stores (defaulted
+    to first attribute) — now intent rules + tie/zero abstention.
+17. **Token-subset false links** via possessive `'s` pseudo-tokens —
+    fixed with possessive stripping + subsequence/set matching.
+18. **Schema was frozen at ingest** — fixed: `add_entity`/`add_attribute`
+    append without recompile until bit capacity, then rebuild (history
+    reset is reported in the result). `update --create-entity/--create-attribute`
+    covers one-shot agent memory writes.
+19. **Multi-valued facts were silent** — queries now flag `multi_valued`.
+20. **Store corruption crashed with tracebacks** — corrupt/truncated
+    stores now return JSON errors; writes are atomic; updates lock.
+21. Remaining: binary CSR for the linker index (JSON today), C-side
+    persistent updates, learned linker (embedding rescue measured at
+    +0.13pts — not adopted), full document-corpus benchmark.
