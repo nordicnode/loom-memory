@@ -1,0 +1,341 @@
+{
+ "config": {
+  "entities": 25000,
+  "queries": 2000,
+  "out": "results/bench.json"
+ },
+ "structured": {
+  "build_seconds": 0.847,
+  "n_facts": 100000,
+  "nodes": 117416,
+  "leaves": 40294,
+  "lattice_bytes": 792829,
+  "bytes_per_fact": 7.93,
+  "oracle_accuracy": 1.0,
+  "batch_walk_seconds_per_1000q": 0.00037,
+  "single_walk_seconds_per_query": 2.3e-06,
+  "sorted_array_accuracy": 1.0,
+  "sorted_batch_seconds_per_1000q": 2e-05,
+  "sorted_bytes_per_fact": 8,
+  "dict_seconds_per_query": 2e-07,
+  "dict_bytes_per_fact_aprox": 52.4,
+  "loom_e2e_accuracy": 0.984,
+  "abstain_rate": 0.015,
+  "answered_precision": 0.999,
+  "loom_e2e_seconds_per_query": 0.0020493,
+  "loom_accuracy_by_mention": {
+   "exact": 1.0,
+   "alias": 0.8947,
+   "typo": 0.9933
+  },
+  "consolidation_K100": {
+   "zipf_hit_rate": 0.4846,
+   "weighted_seconds_per_query": 1.3e-06
+  },
+  "consolidation_K1000": {
+   "zipf_hit_rate": 0.6993,
+   "weighted_seconds_per_query": 8e-07
+  },
+  "consolidation_K5000": {
+   "zipf_hit_rate": 0.8496,
+   "weighted_seconds_per_query": 5e-07
+  },
+  "radix_build_seconds": 0.511,
+  "radix_nodes": 45874,
+  "radix_bytes_per_fact": 5.24,
+  "radix_oracle_accuracy": 1.0,
+  "radix_batch_seconds_per_1000q": 8e-05,
+  "large_batch_50k": {
+   "binary_lattice_seconds": 0.0131,
+   "radix_lattice_seconds": 0.0025,
+   "sorted_array_seconds": 0.0012
+  },
+  "mphf_build_seconds": 1.066,
+  "mphf_accuracy": 1.0,
+  "mphf_all_known": true,
+  "mphf_bytes_per_fact_uncompressed": 26.3,
+  "mphf_batch_seconds_per_1000q": 4e-05,
+  "orderings": {
+   "identity": {
+    "nodes": 117416,
+    "bytes_per_fact": 7.93,
+    "order_bits_msb_first": [
+     19,
+     18,
+     17,
+     16,
+     15,
+     14,
+     13,
+     12,
+     11,
+     10,
+     9,
+     8,
+     7,
+     6,
+     5,
+     4,
+     3,
+     2,
+     1,
+     0
+    ]
+   },
+   "reversed": {
+    "nodes": 223050,
+    "bytes_per_fact": 16.51,
+    "order_bits_msb_first": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18,
+     19
+    ]
+   },
+   "mi_greedy": {
+    "nodes": 120557,
+    "bytes_per_fact": 8.18,
+    "order_bits_msb_first": [
+     19,
+     18,
+     10,
+     9,
+     4,
+     5,
+     14,
+     12,
+     8,
+     0,
+     3,
+     2,
+     13,
+     11,
+     1,
+     7,
+     6,
+     15,
+     16,
+     17
+    ]
+   },
+   "attr_last": {
+    "nodes": 139950,
+    "bytes_per_fact": 9.76,
+    "order_bits_msb_first": [
+     17,
+     16,
+     15,
+     14,
+     13,
+     12,
+     11,
+     10,
+     9,
+     8,
+     7,
+     6,
+     5,
+     4,
+     3,
+     2,
+     1,
+     0,
+     19,
+     18
+    ]
+   }
+  },
+  "compiler_best_ordering": "identity"
+ },
+ "random": {
+  "build_seconds": 1.044,
+  "n_facts": 100000,
+  "nodes": 139922,
+  "leaves": 40294,
+  "lattice_bytes": 975691,
+  "bytes_per_fact": 9.76,
+  "oracle_accuracy": 1.0,
+  "batch_walk_seconds_per_1000q": 0.00037,
+  "single_walk_seconds_per_query": 2.4e-06,
+  "sorted_array_accuracy": 1.0,
+  "sorted_batch_seconds_per_1000q": 3e-05,
+  "sorted_bytes_per_fact": 8,
+  "dict_seconds_per_query": 2e-07,
+  "dict_bytes_per_fact_aprox": 52.4,
+  "loom_e2e_accuracy": 0.984,
+  "abstain_rate": 0.015,
+  "answered_precision": 0.999,
+  "loom_e2e_seconds_per_query": 0.0020977,
+  "loom_accuracy_by_mention": {
+   "exact": 1.0,
+   "alias": 0.8947,
+   "typo": 0.9933
+  },
+  "consolidation_K100": {
+   "zipf_hit_rate": 0.4846,
+   "weighted_seconds_per_query": 1.3e-06
+  },
+  "consolidation_K1000": {
+   "zipf_hit_rate": 0.6993,
+   "weighted_seconds_per_query": 9e-07
+  },
+  "consolidation_K5000": {
+   "zipf_hit_rate": 0.8496,
+   "weighted_seconds_per_query": 5e-07
+  },
+  "radix_build_seconds": 0.626,
+  "radix_nodes": 46971,
+  "radix_bytes_per_fact": 5.94,
+  "radix_oracle_accuracy": 1.0,
+  "radix_batch_seconds_per_1000q": 8e-05,
+  "large_batch_50k": {
+   "binary_lattice_seconds": 0.0129,
+   "radix_lattice_seconds": 0.0027,
+   "sorted_array_seconds": 0.0012
+  },
+  "mphf_build_seconds": 1.076,
+  "mphf_accuracy": 1.0,
+  "mphf_all_known": true,
+  "mphf_bytes_per_fact_uncompressed": 26.3,
+  "mphf_batch_seconds_per_1000q": 5e-05,
+  "orderings": {
+   "identity": {
+    "nodes": 139922,
+    "bytes_per_fact": 9.76,
+    "order_bits_msb_first": [
+     19,
+     18,
+     17,
+     16,
+     15,
+     14,
+     13,
+     12,
+     11,
+     10,
+     9,
+     8,
+     7,
+     6,
+     5,
+     4,
+     3,
+     2,
+     1,
+     0
+    ]
+   },
+   "reversed": {
+    "nodes": 223050,
+    "bytes_per_fact": 16.51,
+    "order_bits_msb_first": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18,
+     19
+    ]
+   },
+   "mi_greedy": {
+    "nodes": 141945,
+    "bytes_per_fact": 9.92,
+    "order_bits_msb_first": [
+     19,
+     18,
+     2,
+     1,
+     12,
+     13,
+     4,
+     3,
+     11,
+     9,
+     8,
+     6,
+     14,
+     10,
+     5,
+     0,
+     7,
+     15,
+     16,
+     17
+    ]
+   },
+   "attr_last": {
+    "nodes": 139950,
+    "bytes_per_fact": 9.76,
+    "order_bits_msb_first": [
+     17,
+     16,
+     15,
+     14,
+     13,
+     12,
+     11,
+     10,
+     9,
+     8,
+     7,
+     6,
+     5,
+     4,
+     3,
+     2,
+     1,
+     0,
+     19,
+     18
+    ]
+   }
+  },
+  "compiler_best_ordering": "identity"
+ },
+ "rag": {
+  "build_seconds": 4.057,
+  "exact_fact_top1_accuracy": 0.4175,
+  "value_accuracy_top1": 0.418,
+  "seconds_per_1000_queries_bruteforce": 25.9873,
+  "bytes_per_fact_float16vec_plus_text": 559.8,
+  "matrix_dim": 256,
+  "note": "hashed-token embeddings, brute-force exact cosine (ANN upper bound for this encoder)"
+ },
+ "versioning": {
+  "nodes_before": 8469,
+  "nodes_after_1_update": 8490,
+  "nodes_added_per_update": 21,
+  "old_root_returns_old": true,
+  "new_root_returns_new": true
+ }
+}

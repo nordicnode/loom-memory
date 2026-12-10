@@ -1,0 +1,10 @@
+Marie Curie was born in Warsaw.
+Marie Curie works at Sorbonne University.
+Alan Turing was born in London.
+Alan Turing is employed by Bletchley Park.
+Grace Hopper is a computer scientist.
+The Eiffel Tower is located in Paris France.
+Charles Babbage works at University of London.
+Ada Lovelace was born in London.
+This sentence contains no extractable fact pattern.
+Katherine Johnson works at NASA.

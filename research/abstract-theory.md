@@ -1,0 +1,249 @@
+# Abstract theory for LOOM v4 — unimplemented ideas, formalised and (where possible) prototyped
+
+Date: 9 December 2026. Every claim is tagged **[Measured]** (this repo),
+**[Cited]** (primary source, linked), **[Design]** (specified, unbuilt), or
+**[Speculation]**. Sources are primary (arXiv/publisher/official).
+
+LOOM v1–v3 established the exact, compiled-lattice substrate empirically.
+This dossier asks: what do abstract theories — most never implemented as
+LLM memory — say LOOM should become next, and where do they predict it
+must fail? Two theories were prototyped this round (§3, §4); the rest are
+formalised with falsifiable experiments.
+
+---
+
+## 1. Rate–distortion / MDL: the compiler is a Lagrangian optimiser
+
+**Frame.** A compiled fact store is a lossy-or-exact code for a corpus.
+For exact storage, distortion = 0 and the only question is rate (bits/fact)
+vs access cost (latency, update cost). LOOM's Adaptive Knowledge Compiler
+per block solves, informally,
+
+  `minimise  R(block encoding) + λ_L · steps + λ_U · update_nodes`
+
+over candidate encodings. This is a rate–distortion Lagrangian with latency
+and update terms added to the usual distortion term. **[Design formalisation]**
+
+**Empirical frontier [Measured]** (v2 C engine, 10M facts): radix
+(3.32 B/fact, 47.5 ns CPU), binary (4.60 B/fact, 221 ns), hash map
+(26.84 B/fact, 19 ns), MPHF-uncompressed (33.58 B/fact, 46 ns). No encoding
+dominates — the frontier is real, and the crossover at 4M facts (binary
+5.03 B/fact beats radix 10.53 B/fact on storage) **[Measured]** shows the
+compiler must re-solve per block and per scale, not once globally.
+
+**MDL corollary.** Total description length of LOOM's knowledge =
+|lattice| + |patcher| + |linker|. Pushing bits into the patcher (weights)
+vs the lattice is a bits-allocation problem: lattice bits are exact and
+per-fact addressable; patcher bits generalise compositionally (§8 of
+DESIGN.md; measured linear-toy generalisation 0.998 held-out combos).
+The optimal split is corpus-dependent — a measurable frontier, not a
+philosophy. **[Design]**
+
+## 2. Knowledge compilation: LOOM already lives on Darwiche's map
+
+Darwiche & Marquis analyse compilation languages by **succinctness** vs
+**polytime query support**, including DAG-based languages such as OBDDs
+**[Cited: Darwiche & Marquis, JAIR 2002 / arXiv:1106.1819
+(https://arxiv.org/abs/1106.1819)]**. LOOM's binary lattice is exactly a
+multi-valued OBDD: canonical for a fixed variable ordering, with
+point-lookup in polytime by construction.
+
+Consequences worth stating formally:
+
+- **Succinctness separations are inherited.** There exist functions with
+  polynomial OBDDs and exponential DNF/CNF circuit size, and vice versa
+  (Bryant's ICCAD'95 survey; in `research/state-of-art.md` §3). LOOM blocks
+  whose facts have OBDD-friendly structure compress exponentially better
+  than chunk stores; blocks that don't, don't — hence the compiler fallback
+  to MPHF blocks (**[Measured]** crossover, §1).
+- **Variable ordering is the whole game.** Optimal OBDD ordering is
+  NP-hard in general; LOOM's compiler ordering search **[Measured in v3:
+  identity 7.93 B/fact < MI-greedy 8.18 < reversed 16.51]** is a heuristic
+  instance. Open problem: ordering by *future query distribution* (hot
+  prefixes first) rather than corpus statistics alone. **[Design]**
+- **Queries beyond point lookup** (counting, enumeration over a prefix,
+  conditioning) are the polytime operations OBDDs support natively.
+  LOOM currently uses only point lookup; prefix enumeration over lattice
+  subtrees is essentially free and unexploited. **[Design]**
+
+## 3. Tensor-network addressable memory — prototyped ✅
+
+**Theory.** Tensor networks compress weight tensors for deployment
+(TensorGPT: comparable performance only ~2× embedding compression
+**[Cited]** in state-of-art §6), but nobody had used TT cores as
+*addressable storage cells*: one fact = one contraction of core slices.
+Formally: store a **score tensor** S[e,a,v]; retrieval contracts the
+(e,a) slice and argmaxes over v. Storage = Σ core sizes. If S has TT rank
+R, storage is O(R² · Σ modes) independent of fact count growth along
+entity modes' *bond* dimensions — sublinear facts-per-bit when latent
+structure exists.
+
+**Critical design choice [Measured]:** store *scores*, not one-hots.
+An earlier prototype version storing the one-hot tensor reached ≤70%
+accuracy even at rank 64 with 25 B/fact. The score formulation:
+
+- Ground-truth rank-4 score tensor (4,096 entities × 4 attrs × 64 values):
+  TT rank-4 reconstruction recovers **100%** of facts at **896 parameters
+  = 0.22 B/fact float32** (0.05 B/fact int8 estimate), vs exact lattice
+  2.97 B/fact on identical facts — **13× smaller** **[Measured]**.
+- Random (full-rank) scores: accuracy 1.7% at rank 4, 8.4% at rank 64
+  (25 B/fact) — collapse, exactly as incompressibility requires
+  **[Measured]** (`prototype/tensor_memory.py`).
+
+**Interpretation.** TT cells are compiler candidate #5: blocks whose facts
+are generated by latent factors (recommender-like entity×attribute grids,
+smooth sensor/feature corpora) compress far beyond lattice; arbitrary
+facts must never be routed there. Per-query contraction cost is
+O(Σ R²·m_mode) ≈ hundreds of MACs — GPU-batchable like the lattice walk.
+**[Design: integrate TT candidate into compiler with measured rank sweep
+per block; falsifier: on latent-structured real corpora (e.g. rating
+matrices) TT fails to beat lattice bytes at ≥99% accuracy.]**
+
+## 4. Holographic superposition memory — prototyped, hits the capacity wall ✅
+
+**Theory.** Holographic reduced representations (Plate 1995)
+**[Cited: https://redwood.berkeley.edu/wp-content/uploads/2020/08/Plate-HRR-IEEE-TransNN.pdf]**
+bind key/value with circular convolution and superpose traces in a
+fixed-width vector. Classical Hopfield capacity ~0.138·D patterns;
+dense associative memories raise capacity via higher-order interactions
+(Krotov & Hopfield **[Cited: arXiv:1606.01164
+(https://arxiv.org/abs/1606.01164)]** — "many more patterns than neurons"),
+and modern Hopfield models admit exponential-in-dimension fixed points
+(Ramsauer et al., in state-of-art §2.2) — but with metastable-state
+retrieval failures named in the same abstract.
+
+**Prototype [Measured]** (`prototype/sketch_memory.py`): S = Σ E_e ⊙ A_a ⊙
+V_v over 5,000 facts, 200 candidate values, decode by correlation argmax:
+
+| D (sketch width) | Accuracy | Bits/fact (float32) | SNR √(D/M) |
+|---|---|---|---|
+| 512 | 0.015 | 3.28 | 0.32 |
+| 2,048 | 0.025 | 13.11 | 0.64 |
+| 8,192 | 0.068 | 52.43 | 1.28 |
+| 16,384 | 0.117 | 104.86 | 1.81 |
+
+Even at SNR 1.8, argmax over 200 candidates succeeds only 11.7% of the
+time. **Conclusion:** superposition sketching has a hard capacity wall —
+reliable exact decoding needs D ≳ M·log V bits-ish, at which point it is
+*worse* than the lattice on storage while being inexact. Its legitimate
+role is the fuzzy residue tier (approximate recall of uncanonicalisable
+mentions), not exact storage. Error-correcting iterative peeling decoders
+(sparse-recovery style) remain **[Speculation]** for shifting the wall by
+constant factors, not orders. This explains, theoretically, why Titans/
+DeltaNet-style fixed-state memories need forgetting gates: they live on
+this wall.
+
+## 5. QRAM and quantum associative memory: the classical shadow
+
+Bucket-brigade QRAM (Giovannetti, Lloyd & Maccone 2008) **[Cited:
+arXiv:0807.4994 (https://arxiv.org/abs/0807.4994)]** routes a
+superposition of addresses through O(log N) activated switches to read
+superposed data. Arunachalam et al. (2015) show that for search-type uses
+the per-gate error must be o(2^(−n/2)) for N=2^n memory, and that error
+correction destroys the "few active gates" advantage **[Cited:
+arXiv:1502.03450 (https://arxiv.org/abs/1502.03450)]**.
+
+Quantum associative memories go back to Ventura & Martinez (1998)
+claiming exponential capacity **[Cited: arXiv:quant-ph/9807053
+(https://arxiv.org/abs/quant-ph/9807053)]**, with a modern open-systems
+framework (Labay-Mora et al. 2024) deriving the exponential pattern map
+and the crucial roles of symmetry and dissipation **[Cited:
+arXiv:2408.14272 (https://arxiv.org/abs/2408.14272)]**.
+
+**LOOM connection [Design analysis].** LOOM's lockstep batch walk is the
+*classical shadow* of bucket-brigade traversal: same tree routing, but
+queries are classical (one address per thread) instead of superposed.
+The quantum advantage would require superposition queries — e.g.,
+"retrieve values for all employees in city X" as one coherent operation
+amortised over the address register. Classically that is a batch walk
+(measured: 332M queries/s radix at 10M facts), which already captures
+most of the practical benefit without fault-tolerance overhead. The
+honest boundary: if fault-tolerant QRAM ever exists, LOOM's lattice is
+its natural classical data layout (routing nodes = switches); until then,
+quantum associative memory contributes the *capacity accounting mindset*
+(§4), not hardware.
+
+## 6. Sheaf semantics for conflicting, multi-source facts
+
+Cellular sheaves formalise gluing local data into global sections, with
+cohomology measuring obstructions to consistent gluing (Hansen & Ghrist;
+**[Cited: https://www.jakobhansen.org/publications/gentleintroduction.pdf]**).
+Recent work applies sheaf cohomology to inconsistency detection in claims
+**[Cited: arXiv:2401.16713 (https://arxiv.org/abs/2401.16713)]**, and
+sheaf language to knowledge-graph embedding **[Cited: Gebhart 2023,
+PMLR 206 (https://proceedings.mlr.press/v206/gebhart23a/gebhart23a.pdf)]**.
+
+**LOOM mapping [Design].** Contexts = (source, time-interval) patches.
+A fact is a local section. Restriction maps = persistent-root projections
+(§temporal: root_y restricts root_2026's history). Gluing = compiler merge
+of per-source blocks. A *cohomology obstruction* = a cycle of sources
+whose facts pairwise agree on overlaps but admit no global assignment
+(e.g., A says X works at P, P says X at Q in overlapping interval, Q says
+X at P — pairwise resolvable, jointly inconsistent). Today LOOM resolves
+conflicts chronologically (latest wins, measured 100% as-of on synthetic
+timelines); a sheaf obstruction detector would instead *report* the
+inconsistent cycle as a first-class diagnostic at compile time.
+**Falsifier:** if obstruction detection on multi-source corpora flags no
+conflicts beyond pairwise ones, the sheaf layer adds nothing over
+pairwise checks.
+
+## 7. Thermodynamics of retrieval (order-of-magnitude, labelled analytic)
+
+Landauer's principle bounds erasure at kT·ln2 ≈ 2.9×10⁻²¹ J/bit at 300 K
+**[Cited: Proc. R. Soc. A 467 (2011), arXiv:1004.5330
+(https://arxiv.org/html/1004.5330v2)]**. A LOOM radix walk is nearly
+reversible pointer-chasing (reads without erasing); its Landauer floor is
+negligible next to DRAM access energy (~10⁴–10⁵ kT per cacheline class,
+analytic estimate). The thermodynamic action is in *consolidation*:
+crystallising hot facts into weights is dissipative annealing (free-energy
+descent, cf. Hopfield energy landscapes) — energy-optimal schedules trade
+replay compute against future retrieval energy. **[Speculation]** as
+engineering guidance; included because it predicts consolidation should be
+scheduled like annealing (temperature = access-frequency decay), a concrete
+testable heuristic.
+
+## 8. Kolmogorov/MDL lower bound: why the lattice is near-optimal for arbitrary facts
+
+For incompressible fact sets, any exact store needs ≈ entropy bits
+(Shannon/Kolmogorov). LOOM's measured 3.3–9.8 B/fact on synthetic corpora
+sits close to the value-entropy floor of those corpora (repeated values
+shared as leaves); the TT random-score collapse (§3) and sketch wall (§4)
+are the same incompressibility bound hitting other representations.
+**Claim:** no representation — quantum-inspired included — beats entropy
+for arbitrary facts; wins come only from structure (sharing, low rank,
+latent factors). LOOM's compiler is precisely a structure detector.
+**[Design theorem sketch; empirical instances Measured in §3–4.]**
+
+## 9. Multi-hop as optimal tensor contraction
+
+Multi-hop lookup composes relations: R3 = R2 ∘ R1. In tensor terms,
+answering is contracting a network of relation tensors; contraction cost
+depends on order (treewidth), and optimal contraction ordering is
+NP-hard in general but heuristically tractable. LOOM's current executor
+walks hops sequentially (measured 95.4% e2e on Wikidata country-of-birth).
+A contraction scheduler could choose join orders for star-shaped multi-hop
+questions by estimated intermediate sizes — the query-planner analogue of
+the encoding compiler. **[Design; falsifier: planner fails to beat
+sequential walks on real multi-hop workloads.]**
+
+## 10. Roadmap v5 (falsifiable, in order)
+
+1. **TT compiler candidate:** add TT-score blocks; gate = beats lattice
+   bytes at ≥99% on latent-structured real data (ratings/sensor grids).
+2. **Sheaf obstruction detector:** compile multi-source temporal corpus;
+   gate = finds ≥1 joint inconsistency invisible pairwise.
+3. **Prefix-enumeration queries** on lattice subtrees (OBDD polytime ops);
+   gate = "all facts about X" latency < k point lookups at k=100.
+4. **Contraction planner** for multi-hop; gate = beats sequential executor.
+5. **Sketch residue tier with peeling decoder:** gate = beats BM25 recall
+   on uncanonicalisable mentions at equal bits (else drop §4 tier).
+
+## Source index (primary)
+
+- Knowledge compilation: Darwiche & Marquis, arXiv:1106.1819
+- QRAM: Giovannetti et al., arXiv:0807.4994; robustness Arunachalam et al., arXiv:1502.03450
+- Quantum associative memory: Ventura & Martinez, arXiv:quant-ph/9807053; Labay-Mora et al., arXiv:2408.14272
+- Holographic/associative capacity: Plate 1995 (Berkeley PDF); Krotov & Hopfield, arXiv:1606.01164; Ramsauer et al. (state-of-art §2.2)
+- Sheaves: arXiv:2401.16713; Hansen, gentle introduction (jakobhansen.org); Gebhart, PMLR 206
+- Landauer: Proc. R. Soc. A 467:1770 (2011), arXiv:1004.5330
+- Tensor networks: Oseledets 2013; TensorGPT (state-of-art §6)

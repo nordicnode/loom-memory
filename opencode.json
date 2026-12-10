@@ -1,0 +1,17 @@
+{
+  "mcp": {
+    "servers": {
+      "loom": {
+        "type": "local",
+        "command": [
+          "python3",
+          "/home/mikey/Desktop/dev/faktual/prototype/mcp_server.py"
+        ],
+        "environment": {
+          "LOOM_MCP_ROOT": "/home/mikey/Desktop/dev/faktual:/tmp/opencode"
+        },
+        "protocol": "legacy"
+      }
+    }
+  }
+}

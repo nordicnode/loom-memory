@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+core/loom_bench
+core/gpu_bench
+results/bench_quick.json
+loom_store/
+core/libloom.so
+core/gpu_kernel.ll
+core/gpu_kernel.ptx
