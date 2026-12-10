@@ -111,6 +111,60 @@ check("P4 a trailing '?!' is stripped from a value",
 check("P4 a question sentence never matches a fact pattern",
       loom_core._match_sentence("Ada Lovelace worked at Google?") is None)
 
+# P6 (round 10): a hedged claim is not a fact, and no hedge word becomes an entity.
+HEDGES = [
+    "According to rumours, Ada Lovelace worked at Google.",
+    "Alan Turing may have lived in Cambridge.",
+    "Marie Curie is reportedly the CEO of Curie Labs.",
+    "Some sources say Paris has a population of 3000000.",
+    "It is claimed that Berlin is the capital of Austria.",
+    "Rumour says the Eiffel Tower is located in Lyon.",
+    "Perhaps Lyon has a population of 999999.",
+    "Apparently Acme Corp was founded in 1800.",
+    "I think Marie Curie was born in Krakow.",
+    "Sources suggest Alan Turing worked at Google.",
+    "There may be a chance that Paris is the capital of Italy.",
+    "Supposedly the Louvre is in Nice.",
+    "Possibly Nice is in Italy.",
+    "Acme Corp might be headquartered in Paris.",
+    "It is said that Lyon has a population of 1.",
+    "Allegedly Acme Corp was founded in 1700.",
+    "Google is presumably in Zurich.",
+    "Unconfirmed reports put Berlin in Austria.",
+]
+hedge_doc = doc("hedge.txt", "\n".join(HEDGES) + "\n")
+hedge_store = os.path.join(tmp, "hedgestore")
+rc, out = run("ingest-text", "--text", hedge_doc, "--store", hedge_store)
+ex = out.get("extract", {})
+check("P6 a file of hedged claims stores no fact", rc == 0 and out.get("facts") == 0, out)
+check("P6 every hedged line is counted as hedged", ex.get("hedged") == len(HEDGES), ex)
+check("P6 hedged lines are listed with their reason",
+      [u.get("reason") for u in ex.get("unmatched_lines", [])] == ["hedged"] * len(HEDGES), ex)
+for bad_ent in ("Some", "Perhaps Lyon", "Apparently Acme Corp", "Rumour", "It"):
+    r = q(hedge_store, bad_ent, "population") or q(hedge_store, bad_ent, "employer") or {}
+    check(f"P6 no hedge word became an entity ({bad_ent})", r.get("answered") is not True, r)
+
+# P7 (round 10): a bare pronoun subject is skipped and said so; a name is not a pronoun.
+PRONOUN_LINES = ["She worked for Microsoft.", "He was born in London in 1900.",
+                 "It was founded in 1990.", "She has a population of 123456."]
+pron_doc = doc("pron.txt", "\n".join(PRONOUN_LINES) + "\n")
+pron_store = os.path.join(tmp, "pronstore")
+rc, out = run("ingest-text", "--text", pron_doc, "--store", pron_store)
+ex = out.get("extract", {})
+check("P7 pronoun subjects store no fact", rc == 0 and out.get("facts") == 0, out)
+check("P7 pronoun subjects are counted", ex.get("pronouns") == 4, ex)
+check("P7 a pronoun line is listed with reason pronoun",
+      "pronoun" in [u.get("reason") for u in ex.get("unmatched_lines", [])], ex)
+check("P7 no pronoun became an entity",
+      (q(pron_store, "She", "employer") or {}).get("answered") is not True)
+name_doc = doc("names2.txt", "Sheila worked for Microsoft.\nIta was founded in 1990.\n")
+name_store = os.path.join(tmp, "namestore")
+run("ingest-text", "--text", name_doc, "--store", name_store)
+check("P7 a pronoun inside a real name still stores",
+      val(name_store, "Sheila", "employer") == "Microsoft"
+      and val(name_store, "Ita", "founded") == "1990",
+      {"sheila": q(name_store, "Sheila", "employer"), "ita": q(name_store, "Ita", "founded")})
+
 # P5: the honest error for prose that matches nothing is unchanged.
 nothing = doc("nothing.txt", "Nothing here matches a pattern.\nStill nothing.\n")
 rc, out = run("ingest-text", "--text", nothing, "--store", os.path.join(tmp, "nostore"))
