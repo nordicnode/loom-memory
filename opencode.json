@@ -10,7 +10,10 @@
         "environment": {
           "LOOM_MCP_ROOT": "/home/mikey/Desktop/dev/faktual:/tmp/opencode"
         },
-        "protocol": "legacy"
+        "protocol": "legacy",
+        "timeout": {
+          "startup": 30000
+        }
       }
     }
   }

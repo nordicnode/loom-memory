@@ -323,6 +323,7 @@ def _build_store(people, attrs, store, max_persons=None, source_csv=None):
         os.replace(amb_path + ".tmp.npy", amb_path)
         _write_linker_files(store, [e["name"] for e in persons])
         _write_manifest(store, man)
+    _invalidate_cache(store)
     total_b = _store_total_bytes(store)
     return {"ok": True, "store": store, "persons": len(persons), "facts": int(len(keys)),
             "depth": depth, "bytes_per_fact": man["bytes_per_fact"], "ambiguous_facts": ambiguous,
@@ -438,7 +439,7 @@ def query_entity(store, entity, attr, root_index=None):
     entry = _cached_entry(store)
     man, lat, linker = entry["man"], entry["lat"], entry["linker"]
     attr = _canonical_attr(man, attr)
-    ent, how = linker.link(entity)
+    ent, how = linker.exact_only(entity)  # typed path: NEVER fuzzy (v10 review)
     if ent is None:
         return {"answered": False, "how": how, "entity": entity, "attribute": attr}
     ai = man["attrs"].index(attr)
@@ -454,6 +455,32 @@ def query_entity(store, entity, attr, root_index=None):
     prov = _latest_provenance(entry["provenance"], linker.names[ent], attr)
     if prov: out["provenance"] = prov
     return out
+
+
+def _contextual_resolve(linker, man, lat, question):
+    """Resolve an ambiguous mention using other question tokens: score each
+    candidate person by overlap between their stored values and the rest of
+    the question. Returns (ent_idx, "contextual") or (None, "ambiguous")."""
+    from linkutil import capital_spans as _spans
+    candidates = []
+    for sp in _spans(question):
+        lst = linker.exact_lookup(normalize(sp))
+        if len(lst) > 1:
+            candidates = list(lst); break
+    if not candidates:
+        return None, "ambiguous"
+    qtoks = set(normalize(question).split())
+    scores = []
+    for ent in candidates:
+        vtoks = set()
+        for a in man["attrs"]:
+            v = do_lookup(man, lat, ent, a)
+            if v: vtoks |= set(normalize(str(v)).split())
+        scores.append((len(qtoks & vtoks), ent))
+    scores.sort(reverse=True)
+    if scores and scores[0][0] > 0 and (len(scores) == 1 or scores[0][0] > scores[1][0]):
+        return scores[0][1], "contextual"
+    return None, "ambiguous"
 
 
 def query_text(store, question, root_index=None):
@@ -477,8 +504,12 @@ def query_text(store, question, root_index=None):
                 v0 = do_lookup(man, lat, ent, a, root_id=_resolve_root(man, lat, root_index))
                 if v0 is not None: facts[a] = v0
             if facts:
-                return {"answered": True, "how": "summary", "entity": linker.names[ent],
-                        "facts": facts, "question": question}
+                out = {"answered": True, "how": "summary", "link_how": how, "entity": linker.names[ent],
+                       "facts": facts, "question": question}
+                if how == "fuzzy":
+                    out["warning"] = "fuzzy entity match — verify the entity is correct before trusting this summary"
+                    out["fuzzy_link"] = True
+                return out
         return {"answered": False, "how": "unknown-attribute", "question": question}
     attr = man["attrs"][ai]
     key = (ai << man["ent_bits"]) | int(ent)
@@ -495,13 +526,19 @@ def query_text(store, question, root_index=None):
         if others:
             vnorm = normalize(str(v))
             verified = any(o == vnorm or o in vnorm or vnorm in o for o in others)
-            out = {"answered": True, "how": "verify", "verified": verified,
+            out = {"answered": True, "how": "verify", "link_how": how, "verified": verified,
                    "entity": linker.names[ent], "attribute": attr, "value": v, "question": question}
+            if how == "fuzzy":
+                out["warning"] = "fuzzy entity match — verify the entity is correct before trusting this value"
+                out["fuzzy_link"] = True
             prov = _latest_provenance(entry["provenance"], linker.names[ent], attr)
             if prov: out["provenance"] = prov
             return out
     out = {"answered": True, "how": how, "entity": linker.names[ent],
            "attribute": attr, "value": v, "question": question}
+    if how == "fuzzy":
+        out["warning"] = "fuzzy entity match — verify the entity is correct before trusting this value"
+        out["fuzzy_link"] = True
     prov = _latest_provenance(entry["provenance"], linker.names[ent], attr)
     if prov: out["provenance"] = prov
     if key in entry["ambiguous"]:
@@ -517,7 +554,7 @@ def _mutate(store, entity, attr, code, expect_present=False, source=None, confid
         man, lat = load_store(store, writable=True)
         attr = _canonical_attr(man, attr)
         linker = load_persisted_linker(store, man)
-        ent, how = linker.link(entity)
+        ent, how = linker.exact_only(entity)  # writes: exact identity only
         if ent is None:
             return {"how": how}, man, lat, None, None, None
         ai = man["attrs"].index(attr)
@@ -564,7 +601,7 @@ def update_fact(store, entity, attr, value, create_entity=False, create_attribut
         attr = _canonical_attr(man0, attr)
     if create_entity:
         linker0 = load_persisted_linker(store, man0)
-        ent0, how0 = linker0.link(entity)
+        ent0, how0 = linker0.exact_only(entity)
         if ent0 is None and how0 == "abstain":
             add_entity(store, entity)
     if attr == "dob":
@@ -663,6 +700,7 @@ def add_entity(store, name):
                 man["persons"] = new_names
             man["n_persons"] = len(new_names)
             _write_manifest(store, man)
+            _invalidate_cache(store)
             return {"added": True, "entity": name, "index": len(names), "rebuilt": False}
         man2, lat = load_store(store)
         summary = _rebuild_store(store, man, lat, extra_person=name)
@@ -685,6 +723,7 @@ def add_attribute(store, attr):
             man["attrs"].append(attr)
             man["vocab"][attr] = []
             _write_manifest(store, man)
+            _invalidate_cache(store)
             return {"added": True, "attribute": attr, "index": len(man["attrs"]) - 1, "rebuilt": False}
         man2, lat = load_store(store)
         summary = _rebuild_store(store, man, lat, extra_attr=attr)

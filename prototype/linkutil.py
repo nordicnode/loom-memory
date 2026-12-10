@@ -22,6 +22,31 @@ def trigrams(s):
     return {s[i:i+3] for i in range(len(s)-2)} or {s}
 
 
+def _exact_only(linker, mention):
+    """Typed-path identity: normalized full-name equality, or token-set
+    equality (order-free). NEVER fuzzy/subsequence/surname guesses beyond
+    unique token-set matches. Returns (idx|None, how)."""
+    m = normalize(mention)
+    lst = linker.exact_lookup(m)
+    if len(lst) == 1:
+        return lst[0], "exact"
+    if len(lst) > 1:
+        return None, "ambiguous"
+    toks = m.split()
+    if toks:
+        tok_lists = [linker.token_persons(t) for t in toks]
+        if all(tok_lists):
+            cand = set(tok_lists[0])
+            for tl in tok_lists[1:]:
+                cand &= set(tl)
+            cand = [i for i in cand if set(linker.norm[i].split()) == set(toks)]
+            if len(cand) == 1:
+                return cand[0], "token-set"
+            if len(cand) > 1:
+                return None, "ambiguous"
+    return None, "abstain"
+
+
 def _tok_match(mtoks, ptoks):
     """Token-set link acceptance: mention tokens must equal the person's
     token set, or appear as an in-order subsequence (dropped middle names).
@@ -61,6 +86,9 @@ class Linker2:
 
     def tri_persons(self, t):
         return self.tri_idx.get(t, [])
+
+    def exact_only(self, mention):
+        return _exact_only(self, mention)
 
     def link(self, mention):
         """-> (person_idx or None, how) ; how in exact/token/fuzzy/ambiguous/abstain"""
@@ -294,6 +322,9 @@ class PersistedLinker:
 
     def tri_persons(self, t):
         return self._slice(self._tri, t)
+
+    def exact_only(self, mention):
+        return _exact_only(self, mention)
 
     def link(self, mention):
         # identical logic to Linker2.link, routed through CSR lookups
