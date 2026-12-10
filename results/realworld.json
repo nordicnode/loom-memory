@@ -1,10 +1,10 @@
 {
  "persons": 7511,
  "facts": 22263,
- "loom_acc": 0.9046666666666666,
- "loom_coverage": 0.905,
- "loom_answered_precision": 0.9996316758747698,
- "bm25_acc": 0.4106666666666667,
+ "loom_acc": 0.9276666666666666,
+ "loom_coverage": 0.928,
+ "loom_answered_precision": 0.9996408045977011,
+ "bm25_acc": 0.39066666666666666,
  "embed_acc": 0.37533333333333335,
  "multihop": {
   "n": 686,

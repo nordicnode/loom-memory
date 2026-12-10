@@ -13,12 +13,24 @@ def normalize(s):
     s = unicodedata.normalize("NFKD", s)
     s = "".join(c for c in s if not unicodedata.combining(c))
     s = s.lower()
+    s = re.sub(r"'s\b", "", s)  # possessive: "Bryant's" -> "bryant", not "bryant s"
     s = re.sub(r"[^a-z0-9 ]+", " ", s)
     return re.sub(r"\s+", " ", s).strip()
 
 def trigrams(s):
     s = " " + s + " "
     return {s[i:i+3] for i in range(len(s)-2)} or {s}
+
+
+def _tok_match(mtoks, ptoks):
+    """Token-set link acceptance: mention tokens must equal the person's
+    token set, or appear as an in-order subsequence (dropped middle names).
+    Bare subset intersection false-matches (v9: 'reginald bryant s' ->
+    a different Bryant)."""
+    if set(mtoks) == set(ptoks):
+        return True
+    it = iter(ptoks)
+    return all(any(t == x for x in it) for t in mtoks)
 
 
 class Linker2:
@@ -70,7 +82,8 @@ class Linker2:
             if all(tok_lists):
                 cand = set(tok_lists[0])
                 for tl in tok_lists[1:]: cand &= set(tl)
-                if len(cand) == 1: return cand.pop(), "token"
+                cand = [i for i in cand if _tok_match(toks, self.norm[i].split())]
+                if len(cand) == 1: return cand[0], "token"
                 if len(cand) > 1: return None, "ambiguous"
         tg = trigrams(m)
         cand = Counter()
@@ -94,45 +107,91 @@ def link_exact_token(linker, mention):
         if all(tok_lists):
             cand = set(tok_lists[0])
             for tl in tok_lists[1:]: cand &= set(tl)
-            if len(cand) == 1: return cand.pop(), "token"
+            cand = [i for i in cand if _tok_match(toks, linker.norm[i].split())]
+            if len(cand) == 1: return cand[0], "token"
             if len(cand) > 1: return None, "ambiguous"
     return None, "abstain"
 
 ATTR_SYNONYMS = {
-    "birthplace": ["birthplace", "born", "from", "hometown", "city"],
+    "birthplace": ["birthplace", "born", "from", "hometown"],
     "employer": ["employ", "work", "job", "compan"],
-    "dob": ["date", "when", "year", "born on", "how old"],
+    "dob": ["date", "when was", "year", "born on", "how old"],
+    "birthyear": ["when was", "year", "born"],
+    "deathyear": ["when did", "die", "died", "death"],
+    "death": ["die", "died", "death", "when did"],
     "capital": ["capital"],
     "population": ["population", "inhabitant", "residents"],
-    "occupation": ["occupation", "job", "profession", "does for a living"],
+    "occupation": ["occupation", "profession", "does for a living", "job"],
+    "profession": ["profession", "occupation", "does for a living", "for a living"],
+    "primaryprofession": ["profession", "occupation", "for a living", "does for a living"],
     "author": ["author", "written by", "wrote"],
     "country": ["country"],
+    "founded": ["founded", "founding", "established", "created"],
+    "founding": ["founded", "founding", "established"],
+    "headquarters": ["headquartered", "headquarters", "hq", "based"],
+    "headquarter": ["headquartered", "headquarters", "hq", "based"],
+    "salary": ["salary", "pay", "paid", "earn", "income", "wage"],
+    "city": ["city", "live", "lives", "located"],
 }
 
 
+def _attr_tokens(attr):
+    parts = re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[0-9]+", attr)
+    toks = [t.lower() for t in parts] + [attr.lower()]
+    return toks
+
+
 def parse_attr_for(q, attrs):
-    """Attribute selection for arbitrary store attributes. Legacy wikidata
-    behaviour is preserved when attrs are the default three; otherwise
-    match attribute names/synonyms against question tokens."""
+    """Attribute selection for arbitrary store attributes.
+
+    Intent rules first (die->death attr, when/year+born->birth-year/dob,
+    where+born->birthplace, living/profession->profession attr), then
+    synonym/token scoring with distinctive-token weights. Returns -1
+    (abstain) on zero score or ties -- never guesses the first attribute.
+    The legacy wikidata triple (birthplace/employer/dob) uses parse_attr.
+    """
     ql = q.lower()
     if list(attrs) == ["birthplace", "employer", "dob"]:
         return parse_attr(q)
-    best, best_score = 0, -1
     qtoks = set(re.findall(r"[a-z]+", ql))
-    for i, a in enumerate(attrs):
-        keys = ATTR_SYNONYMS.get(a, [a.lower()])
+    def uniq(pred):
+        hits = [i for i, a in enumerate(attrs) if pred(a)]
+        return hits[0] if len(hits) == 1 else -1
+    # intent: death
+    if qtoks & {"die", "died", "death", "dead", "passed"}:
+        r = uniq(lambda a: "death" in _attr_tokens(a) or "die" in a.lower())
+        if r >= 0: return r
+    # intent: born when/year/date -> birth-year/dob; where+born -> birthplace
+    if "born" in qtoks:
+        if qtoks & {"when", "year", "date"}:
+            r = uniq(lambda a: a.lower() == "dob" or ("birth" in _attr_tokens(a) and "year" in _attr_tokens(a)))
+            if r >= 0: return r
+        elif "where" in qtoks:
+            r = uniq(lambda a: "birthplace" in _attr_tokens(a) or a.lower() == "birthplace")
+            if r >= 0: return r
+    # intent: living / profession / occupation
+    if qtoks & {"living", "profession", "occupation"} or "for a living" in ql:
+        r = uniq(lambda a: bool(set(_attr_tokens(a)) & {"profession", "occupation", "primaryprofession"}))
+        if r >= 0: return r
+    # scoring fallback: distinctive attr tokens (shared tokens like 'year' score 0)
+    all_toks = [set(_attr_tokens(a)) for a in attrs]
+    scores = []
+    for ai, a in enumerate(attrs):
+        keys = ATTR_SYNONYMS.get(a.lower(), [])
         score = 0
         for k in keys:
             if " " in k:
-                score += 2 if k in ql else 0
+                if k in ql: score += 2
             elif k in qtoks:
                 score += 1
-        # attribute name itself as token(s)
-        for t in re.findall(r"[a-z]+", a.lower()):
-            if t in qtoks: score += 2
-        if score > best_score:
-            best, best_score = i, score
-    return best
+        for t in all_toks[ai]:
+            if t in qtoks and sum(1 for ts in all_toks if t in ts) == 1:
+                score += 2
+        scores.append(score)
+    best = max(scores) if scores else 0
+    if best <= 0 or scores.count(best) > 1:
+        return -1
+    return scores.index(best)
 
 
 def parse_attr(q):
@@ -255,7 +314,8 @@ class PersistedLinker:
             if all(tok_lists):
                 cand = set(tok_lists[0])
                 for tl in tok_lists[1:]: cand &= set(tl)
-                if len(cand) == 1: return cand.pop(), "token"
+                cand = [i for i in cand if _tok_match(toks, self.norm[i].split())]
+                if len(cand) == 1: return cand[0], "token"
                 if len(cand) > 1: return None, "ambiguous"
         tg = trigrams(m)
         cand = Counter()

@@ -15,6 +15,7 @@ test:
 	python3 prototype/test_loom.py
 	python3 prototype/test_cli.py
 	python3 prototype/test_mcp.py
+	python3 prototype/fuzz_test.py
 
 test-all: test lib
 	python3 prototype/temporal_test.py

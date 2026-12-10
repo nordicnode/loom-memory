@@ -48,11 +48,15 @@ def cmd_ingest_text(args):
 
 
 def cmd_query(args):
-    return emit(loom_core.query_entity(args.store, args.entity, args.attr), args.pretty)
+    return emit(loom_core.query_entity(args.store, args.entity, args.attr, root_index=args.root), args.pretty)
 
 
 def cmd_query_text(args):
-    return emit(loom_core.query_text(args.store, args.question), args.pretty)
+    return emit(loom_core.query_text(args.store, args.question, root_index=args.root), args.pretty)
+
+
+def cmd_delete(args):
+    return emit(loom_core.delete_fact(args.store, args.entity, args.attr), args.pretty)
 
 
 def cmd_update(args):
@@ -129,16 +133,22 @@ def main(argv=None):
 
     pq = sub.add_parser("query", help="exact entity+attribute lookup")
     pq.add_argument("--store", required=True); pq.add_argument("--entity", required=True); pq.add_argument("--attr", required=True)
+    pq.add_argument("--root", type=int, default=None, help="temporal root index (see stats/roots)")
     pq.set_defaults(fn=cmd_query)
 
     pt = sub.add_parser("query-text", help="natural-question lookup (linker + lattice)")
     pt.add_argument("--store", required=True); pt.add_argument("--question", required=True)
+    pt.add_argument("--root", type=int, default=None, help="temporal root index")
     pt.set_defaults(fn=cmd_query_text)
 
     pu = sub.add_parser("update", help="persistent single-fact update (path-copying)")
     pu.add_argument("--store", required=True); pu.add_argument("--entity", required=True)
     pu.add_argument("--attr", required=True); pu.add_argument("--value", required=True)
     pu.set_defaults(fn=cmd_update)
+
+    pdel = sub.add_parser("delete", help="delete a fact (tombstone; old roots keep it)")
+    pdel.add_argument("--store", required=True); pdel.add_argument("--entity", required=True); pdel.add_argument("--attr", required=True)
+    pdel.set_defaults(fn=cmd_delete)
 
     ps = sub.add_parser("stats", help="describe a store")
     ps.add_argument("--store", required=True)

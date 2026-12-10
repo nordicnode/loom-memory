@@ -84,18 +84,21 @@ TOOLS = {
         "Exact lookup in a LOOM store: entity name + attribute name. "
         "Returns {answered, how, entity, attribute, value}; answered=false "
         "means the linker abstained (ambiguous/unknown) -- do not guess.",
-        _schema({"store_path": _str(), "entity": _str(), "attribute": _str()},
+        _schema({"store_path": _str(), "entity": _str(), "attribute": _str(),
+                 "root": {"type": "integer", "description": "temporal root index (0 = ingest snapshot); omit for latest"}},
                 ["store_path", "entity", "attribute"]),
         lambda a: loom_core.query_entity(
-            check_path(a["store_path"], "store_path"), a["entity"], a["attribute"]),
+            check_path(a["store_path"], "store_path"), a["entity"], a["attribute"], root_index=a.get("root")),
     ),
     "loom_query_text": (
         "Natural-question lookup: links the mentioned entity, parses the "
         "attribute, and reads the exact stored value from the lattice. "
         "Ambiguous entities return answered=false with how='ambiguous'.",
-        _schema({"store_path": _str(), "question": _str()}, ["store_path", "question"]),
+        _schema({"store_path": _str(), "question": _str(),
+                 "root": {"type": "integer", "description": "temporal root index; omit for latest"}},
+                ["store_path", "question"]),
         lambda a: loom_core.query_text(
-            check_path(a["store_path"], "store_path"), a["question"]),
+            check_path(a["store_path"], "store_path"), a["question"], root_index=a.get("root")),
     ),
     "loom_update": (
         "Persistent single-fact update in a LOOM store (path-copying; old "
@@ -105,6 +108,14 @@ TOOLS = {
                 ["store_path", "entity", "attribute", "value"]),
         lambda a: loom_core.update_fact(
             check_path(a["store_path"], "store_path"), a["entity"], a["attribute"], a["value"]),
+    ),
+    "loom_delete": (
+        "Delete a fact from a LOOM store (tombstone; earlier temporal roots "
+        "still return the old value via the root parameter).",
+        _schema({"store_path": _str(), "entity": _str(), "attribute": _str()},
+                ["store_path", "entity", "attribute"]),
+        lambda a: loom_core.delete_fact(
+            check_path(a["store_path"], "store_path"), a["entity"], a["attribute"]),
     ),
     "loom_stats": (
         "Describe a LOOM store: persons, facts, attributes, depth, nodes, bytes/fact.",

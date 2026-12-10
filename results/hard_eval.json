@@ -1,0 +1,72 @@
+{
+ "people": 200000,
+ "facts": 289702,
+ "duplicate_names": 6584,
+ "queries": 3941,
+ "systems": {
+  "LOOM": {
+   "acc": 0.5277848261862471,
+   "lat_ms_p50": 0.27251243591308594,
+   "lat_ms_p99": 25.421094894409173,
+   "by_kind": {
+    "exact": 0.5712,
+    "initial": 0.2857,
+    "negation": 1.0,
+    "reversed": 0.5652,
+    "stated-lower": 0.5318,
+    "surname": 0.1016,
+    "typo": 0.4991,
+    "unknown-attr": 1.0,
+    "unknown-entity": 1.0
+   }
+  },
+  "BM25": {
+   "acc": 0.35397107333164174,
+   "by_kind": {
+    "exact": 0.6192,
+    "initial": 0.1108,
+    "negation": 0.0,
+    "reversed": 0.5839,
+    "stated-lower": 0.6329,
+    "surname": 0.0918,
+    "typo": 0.0835,
+    "unknown-attr": 0.0,
+    "unknown-entity": 0.0
+   }
+  },
+  "SQLite-exact": {
+   "acc": 0.3397614818573966,
+   "by_kind": {
+    "exact": 0.5634,
+    "initial": 0.0,
+    "negation": 0.6639,
+    "reversed": 0.0,
+    "stated-lower": 0.0,
+    "surname": 0.0,
+    "typo": 0.0,
+    "unknown-attr": 1.0,
+    "unknown-entity": 1.0
+   }
+  },
+  "SQLite-FTS5": {
+   "acc": 0.378076630296879,
+   "by_kind": {
+    "exact": 0.7258,
+    "initial": 0.1895,
+    "negation": 0.0,
+    "reversed": 0.6832,
+    "stated-lower": 0.0,
+    "surname": 0.1895,
+    "typo": 0.1575,
+    "unknown-attr": 0.0905,
+    "unknown-entity": 0.0
+   }
+  },
+  "EMBED": {
+   "acc": 0.1415884293326567
+  }
+ },
+ "loom_store_bytes": 41541054,
+ "sqlite_db_bytes": 59842560,
+ "doc_bytes": 14821433
+}

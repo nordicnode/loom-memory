@@ -173,8 +173,12 @@ class Lattice:
     def _build(self, keys, values, lo, hi, level):
         if hi - lo == 0:
             return self._leaf(-1)  # absent sentinel (unused in benchmarks)
-        # pure segment -> one leaf (this is where structured corpora compress)
-        if hi - lo <= 4096 or level < 8:
+        # Pure segment -> one leaf (where structured corpora compress).
+        # CRITICAL (v9): only collapse when the segment is FULLY populated
+        # (hi-lo == whole key range). Collapsing a sparse segment would
+        # fabricate values for absent keys inside its range.
+        span = 1 << (self.depth - level)
+        if hi - lo == span and (hi - lo <= 4096 or level < 8):
             v0 = values[lo]
             if bool(np.all(values[lo:hi] == v0)):
                 return self._leaf(int(v0))
@@ -198,7 +202,15 @@ class Lattice:
 
     # ---------- freeze to arrays ----------
     def save(self, path):
-        np.savez(path,
+        import os
+        tmp = path + ".tmp.npz"
+        with open(tmp, "wb") as fh:
+            self._savez(fh)
+            fh.flush(); os.fsync(fh.fileno())
+        os.replace(tmp, path)
+
+    def _savez(self, fh):
+        np.savez(fh,
                  left=np.array(self.left, dtype=np.int32),
                  right=np.array(self.right, dtype=np.int32),
                  val=np.array(self.leaf_val, dtype=np.int32),
@@ -207,7 +219,7 @@ class Lattice:
                  root=np.int64(self.root), depth=np.int64(self.depth))
 
     @classmethod
-    def load(cls, path):
+    def load(cls, path, for_query=False):
         d = np.load(path)
         obj = cls(int(d["depth"]))
         obj.left = d["left"].astype(np.int64).tolist()
@@ -216,6 +228,11 @@ class Lattice:
         obj.is_leaf = d["leaf"].tolist()
         obj.level_of = d["level"].astype(np.int64).tolist()
         obj.root = int(d["root"])
+        if for_query:
+            obj.intern = {}
+            obj._intern_built = False
+            return obj.freeze()
+        obj._intern_built = True
         obj.intern = {}
         for i in range(len(obj.left)):
             if obj.is_leaf[i]:
@@ -289,6 +306,14 @@ class Lattice:
     def update(self, root, key, value):
         """Return a new root; `root` and the arrays' old nodes stay valid.
         New nodes are appended (lists grow); arrays refresh lazily on get_batch."""
+        if not getattr(self, "_intern_built", True):
+            self.intern = {}
+            for i in range(len(self.left)):
+                if self.is_leaf[i]:
+                    self.intern[("L", self.leaf_val[i])] = i
+                elif self.right[i] != self.left[i]:
+                    self.intern[(self.level_of[i], self.left[i], self.right[i])] = i
+            self._intern_built = True
         def rec(node, level):
             if level >= self.depth:
                 return self._leaf(value)
@@ -378,7 +403,7 @@ class RadixLattice:
     def _build(self, keys, values, lo, hi, level):
         if hi - lo == 0:
             return self._leaf(-1)
-        if hi - lo <= 4096 or level < 3:
+        if hi - lo == (1 << (self.depth - 4 * level)) and (hi - lo <= 4096 or level < 3):
             v0 = values[lo]
             if bool(np.all(values[lo:hi] == v0)):
                 return self._leaf(int(v0))

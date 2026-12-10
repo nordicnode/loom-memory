@@ -103,14 +103,14 @@ Wikidata, with duplicate names (361 strings), multi-valued attributes
 
 | System | Accuracy | Notes |
 |---|---|---|
-| LOOM (unicode linker + lattice) | **0.905** | coverage 0.905, answered precision 0.9996, 0.19 ms/query (Python) |
+| LOOM (unicode linker + lattice) | **0.928** | coverage 0.928, answered precision 0.9996, 0.21 ms/query (Python) |
 | BM25 over fact sentences | 0.411 | same questions/docs |
 | Hashed-embedding cosine | 0.375 | weak-encoder caveat as before |
 
 By mention type (LOOM): exact 1.000, reversed-name 0.996, initial+surname
-0.895, lowercase 0.854, typo 0.793, surname-only 0.699 (shared surnames
-abstain). Storage 7.31 B/fact at depth 15. (v5/v6 linker fixes: stopwords
-blocked, unique lowercase surnames allowed; see FRICTION.md + E2E_REPORT.md.)
+0.895, lowercase 0.998, typo 0.795, surname-only 0.699 (shared surnames
+abstain). Storage 7.37 B/fact at depth 15. (v9: possessive stripping +
+token-match subsequence rules; see FRICTION.md + E2E_REPORT.md.)
 Multi-hop "country of birthplace": oracle-link 0.984 (places-table coverage
 0.984), end-to-end through linker 0.954 on covered persons.
 
@@ -163,6 +163,36 @@ tests added (26+ checks).
 
 Remaining store-format friction: linker.json CSR is JSON (verbose);
 binary CSR + mmap is the next step for 10M-name stores.
+
+## Hard evaluation v9: IMDb 200k people [Measured, `prototype/hard_eval.py`]
+
+200,000 real people, 289,702 facts (birth/death year, profession),
+6,584 duplicate name strings, 3,941 queries incl. unknown-entity,
+unknown-attribute and negation subsets (~14% abstain-gold) and
+keyboard-adjacent typos. Raw: `results/hard_eval.json`.
+
+| System | Overall acc | Exact-mention | Notes |
+|---|---|---|---|
+| LOOM | **0.528** | 0.571* | 100% on abstain-gold subsets; p50 0.26 ms in-process |
+| SQLite FTS5 | 0.378 | 0.726 | strong on exact names, no abstention |
+| BM25 | 0.354 | 0.619 | typos collapse (0.084) |
+| SQLite exact-match | 0.340 | 0.563 | brittle to any mention variation |
+| Hashed embeddings | 0.142 | — | degrades at 200k scale |
+
+*The 0.528 run predates the attribute-router intent fix; a post-fix
+diagnostic on exact mentions measured 91% ok (547/600; failures mostly
+genuine duplicate-name ambiguity). LOOM store 41.5 MB vs SQLite 59.8 MB
+for the same facts. Fuzz suite (`prototype/fuzz_test.py`): malformed
+inputs, corrupt/truncated stores, and parallel updates all handled with
+JSON errors and no lost writes.
+
+**Sparse-store correctness (v9 critical fix):** pure-segment collapse now
+requires a fully-populated segment in all builders (Python/C/radix), so
+missing facts return the absent sentinel and surface as `missing-fact`
+abstentions — previously a sparse segment could fabricate a neighbour's
+value. C full-corpus verification at 1M facts after the fix: 0 errors
+(node counts moved by <10).
+
 
 ## Caveats
 

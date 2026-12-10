@@ -69,7 +69,7 @@ static uint32_t lower_bound(const uint32_t*a,uint32_t lo,uint32_t hi,uint32_t x)
 }
 static int32_t bin_build(BinLat*B,uint32_t lo,uint32_t hi,int level){
     if(lo>=hi) return bin_leaf(B,-1);
-    if(hi-lo<=4096 || level<8){
+    if(hi-lo==(1u<<(B->depth-level)) && (hi-lo<=4096 || level<8)){
         int32_t v=B->bv[lo]; uint32_t i;
         for(i=lo+1;i<hi;i++) if(B->bv[i]!=v) break;
         if(i==hi) return bin_leaf(B,v);
@@ -134,7 +134,7 @@ static int32_t rad_node(RadLat*B,int level,const int32_t*ch){
 }
 static int32_t rad_build(RadLat*B,uint32_t lo,uint32_t hi,int level){
     if(lo>=hi) return rad_leaf(B,-1);
-    if(hi-lo<=4096 || level<3){
+    if(hi-lo==(1u<<(B->depth-4*level)) && (hi-lo<=4096 || level<3)){
         int32_t v=B->bv[lo]; uint32_t i;
         for(i=lo+1;i<hi;i++) if(B->bv[i]!=v) break;
         if(i==hi) return rad_leaf(B,v);

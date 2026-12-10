@@ -114,4 +114,14 @@ dl = _L(10).build(dk, dv).freeze()
 pairs, trunc = dl.enumerate_prefix(0b101, 3)
 check("enumerate_prefix dense exact", (not trunc) and dict(pairs) == {int(k): int(v) for k, v in zip(dk.tolist(), dv.tolist()) if (int(k) >> 7) == 0b101})
 
+# sparse keyspace: absent keys must return sentinel -1, never a neighbour's
+# value (v9 fabrication regression). Pure segments collapse only when full.
+skeys = np.array([(0<<2)|0,(0<<2)|1,(1<<2)|1,(1<<2)|2], dtype=np.uint64)
+svals = np.array([1815,1900,1947,2000], dtype=np.int32)
+slat = Lattice(4).build(skeys, svals).freeze()
+check("sparse: absent founded is -1", slat.get_one((1<<2)|0) == -1)
+check("sparse: present values intact", slat.get_one((0<<2)|0) == 1815 and slat.get_one((1<<2)|1) == 1947)
+check("sparse: all absent slots -1", all(slat.get_one((a<<2)|e) == -1 for a in range(2) for e in range(4)
+      if ((a<<2)|e) not in set(skeys.tolist())))
+
 print("ALL TESTS PASSED")

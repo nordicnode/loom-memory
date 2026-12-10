@@ -51,7 +51,7 @@ r = c.call("ping")
 check("ping", r["result"] == {})
 r = c.call("tools/list")
 names = [t["name"] for t in r["result"]["tools"]]
-check("tools/list has 7 loom tools", len(names) == 7 and "loom_query_text" in names and "loom_ingest_csv" in names)
+check("tools/list has 8 loom tools", len(names) == 8 and "loom_query_text" in names and "loom_delete" in names)
 qt = [t for t in r["result"]["tools"] if t["name"] == "loom_query_text"][0]
 check("query_text schema requires store+question", qt["inputSchema"]["required"] == ["store_path", "question"])
 
@@ -64,6 +64,14 @@ r = c.tool("loom_update", {"store_path": store, "entity": "Lyon", "attribute": "
 check("update via mcp", r["result"]["structuredContent"].get("updated") is True)
 r = c.tool("loom_query", {"store_path": store, "entity": "Lyon", "attribute": "population"})
 check("update persisted (same server)", r["result"]["structuredContent"].get("value") == "530000")
+r = c.tool("loom_query", {"store_path": store, "entity": "Lyon", "attribute": "population", "root": 0})
+check("temporal root 0 returns pre-update value", r["result"]["structuredContent"].get("value") == "520000")
+r = c.tool("loom_delete", {"store_path": store, "entity": "Lyon", "attribute": "population"})
+check("delete via mcp", r["result"]["structuredContent"].get("deleted") is True)
+r = c.tool("loom_query", {"store_path": store, "entity": "Lyon", "attribute": "population"})
+check("deleted fact -> missing-fact abstention", r["result"]["structuredContent"].get("how") == "missing-fact")
+r = c.tool("loom_query", {"store_path": store, "entity": "Lyon", "attribute": "population", "root": 0})
+check("old root still returns deleted value", r["result"]["structuredContent"].get("value") == "520000")
 r = c.tool("loom_stats", {"store_path": store})
 check("stats via mcp", r["result"]["structuredContent"].get("facts") == 3)
 r = c.tool("loom_list_stores", {"root": tmp})

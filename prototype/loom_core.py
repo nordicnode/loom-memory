@@ -4,8 +4,9 @@ Every function returns a plain dict (JSON-serialisable) or raises
 ValueError/FileNotFoundError with a human-readable message. Abstention is
 a normal result: {"answered": False, "how": "ambiguous"|"abstain", ...}.
 """
-import csv, json, math, os, re
+import csv, fcntl, json, math, os, re
 from collections import defaultdict
+from contextlib import contextmanager
 
 import numpy as np
 from loom import Lattice
@@ -13,14 +14,71 @@ from linkutil import (Linker2, build_csr, find_entity,
                       load_persisted_linker, normalize, trigrams)
 
 
-def load_store(store):
+@contextmanager
+def _store_lock(store):
+    """Exclusive advisory lock serialising writers (update/delete/ingest saves)."""
+    os.makedirs(store, exist_ok=True)
+    fd = open(os.path.join(store, ".lock"), "a+")
+    try:
+        fcntl.flock(fd.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd.fileno(), fcntl.LOCK_UN)
+        fd.close()
+
+
+def _write_manifest(store, man):
+    tmp = os.path.join(store, "manifest.json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(man, f, ensure_ascii=False); f.flush(); os.fsync(f.fileno())
+    os.replace(tmp, os.path.join(store, "manifest.json"))
+
+
+def load_store(store, writable=False):
     mpath = os.path.join(store, "manifest.json")
     if not os.path.exists(mpath):
         raise FileNotFoundError(f"no store at {store} (expected {mpath}); run `loom ingest` first")
-    with open(mpath, encoding="utf-8") as f:
-        man = json.load(f)
-    lat = Lattice.load(os.path.join(store, man.get("lattice_file", "lattice.npz")))
+    try:
+        with open(mpath, encoding="utf-8") as f:
+            man = json.load(f)
+        for k in ("depth", "ent_bits", "attrs", "vocab"):
+            if k not in man:
+                raise ValueError(f"manifest missing required field {k!r}")
+        lat = Lattice.load(os.path.join(store, man.get("lattice_file", "lattice.npz")),
+                           for_query=not writable)
+    except (ValueError, KeyError, OSError, EOFError, Exception) as e:
+        if isinstance(e, ValueError) and "corrupt store" in str(e):
+            raise
+        raise ValueError(f"corrupt store at {store}: {type(e).__name__}: {e}") from e
     return man, lat
+
+
+def _canonical_attr(man, attr):
+    if attr in man["attrs"]:
+        return attr
+    low = {a.lower(): a for a in man["attrs"]}
+    if attr.lower() in low:
+        return low[attr.lower()]
+    raise ValueError(f"unknown attribute {attr!r}; available: {man['attrs']}")
+
+
+def _load_ambiguous(store):
+    path = os.path.join(store, "ambiguous.npy")
+    if os.path.exists(path):
+        try:
+            return set(int(x) for x in np.load(path).tolist())
+        except Exception:
+            return set()
+    return set()
+
+
+def _resolve_root(man, lat, root_index):
+    if root_index is None:
+        return None
+    roots = man.get("roots") or [lat.root]
+    if not (0 <= int(root_index) < len(roots)):
+        raise ValueError(f"root index {root_index} out of range; store has {len(roots)} roots (0..{len(roots)-1})")
+    return int(roots[int(root_index)])
 
 
 def decode_value(man, attr, code):
@@ -33,9 +91,10 @@ def decode_value(man, attr, code):
     return vocab[code] if 0 <= code < len(vocab) else str(code)
 
 
-def do_lookup(man, lat, ent_idx, attr):
+def do_lookup(man, lat, ent_idx, attr, root_id=None):
     ai = man["attrs"].index(attr)
-    v = lat.get_one((ai << man["ent_bits"]) | int(ent_idx))
+    key = (ai << man["ent_bits"]) | int(ent_idx)
+    v = lat.get_at_root(root_id, key) if root_id is not None else lat.get_one(key)
     return decode_value(man, attr, v)
 
 
@@ -56,7 +115,8 @@ def _persons_from_csv(csv_path):
         attrs = ["birthplace", "employer", "dob"]
     elif {"entity", "attribute", "value"} <= fields:
         for r in rows:
-            e = people.setdefault(r["entity"], {"name": r["entity"]})
+            pid = r.get("entity_id") or r["entity"]
+            e = people.setdefault(pid, {"name": r["entity"]})
             e.setdefault(r["attribute"], set()).add(r["value"])
         attrs = sorted({r["attribute"] for r in rows})
     else:
@@ -67,6 +127,16 @@ def _persons_from_csv(csv_path):
 
 def ingest_csv(csv_path, store, max_persons=None):
     people, attrs = _persons_from_csv(csv_path)
+    return _build_store(people, attrs, store, max_persons, source_csv=os.path.abspath(csv_path))
+
+
+def ingest_people(people, attrs, store):
+    """Build a store from {id: {"name": str, attr: iterable(values)}} directly.
+    Distinct ids may share the same display name (duplicate-name entities)."""
+    return _build_store(people, list(attrs), store, None, source_csv=None)
+
+
+def _build_store(people, attrs, store, max_persons=None, source_csv=None):
     persons = sorted(people.values(), key=lambda e: normalize(e["name"]))
     if max_persons:
         persons = persons[:max_persons]
@@ -81,11 +151,13 @@ def ingest_csv(csv_path, store, max_persons=None):
     attr_bits = max(1, math.ceil(math.log2(max(2, len(attrs)))))
     depth = attr_bits + ent_bits
     keys, vals, ambiguous = [], [], 0
+    ambiguous_keys = []
     for idx, e in enumerate(persons):
         for ai, a in enumerate(attrs):
             vs = sorted(e.get(a, []), key=lambda x: str(x))
             if not vs: continue
-            if len(vs) > 1: ambiguous += 1
+            if len(vs) > 1:
+                ambiguous += 1; ambiguous_keys.append((ai << ent_bits) | idx)
             keys.append((ai << ent_bits) | idx)
             vals.append(int(vs[0]) if a == "dob" else vmap[a][vs[0]])
     if not keys:
@@ -94,11 +166,7 @@ def ingest_csv(csv_path, store, max_persons=None):
     o = np.argsort(keys); keys, vals = keys[o], vals[o]
     lat = Lattice(depth).build(keys, vals)
     os.makedirs(store, exist_ok=True)
-    lat.save(os.path.join(store, "lattice.npz"))
     norms = [normalize(e["name"]) for e in persons]
-    with open(os.path.join(store, "persons.tsv"), "w", encoding="utf-8") as f:
-        for e, nm in zip(persons, norms):
-            f.write(f"{e['name']}\t{nm}\n")
     ex_idx, tok_idx, tri_idx = defaultdict(list), defaultdict(list), defaultdict(list)
     for i, nm in enumerate(norms):
         ex_idx[nm].append(i)
@@ -107,28 +175,70 @@ def ingest_csv(csv_path, store, max_persons=None):
     def csr_json(d):
         v, off, ids = build_csr(d)
         return {"vocab": v, "offsets": off, "ids": ids}
-    with open(os.path.join(store, "linker.json"), "w", encoding="utf-8") as f:
-        json.dump({"exact": csr_json(ex_idx), "token": csr_json(tok_idx), "tri": csr_json(tri_idx)}, f, ensure_ascii=False)
     man = {"format": 2, "depth": depth, "ent_bits": ent_bits, "attr_bits": attr_bits,
            "attrs": attrs, "n_persons": len(persons),
            "persons_file": "persons.tsv", "linker_file": "linker.json",
            "vocab": {a: ([str(v) for v in vocab[a]] if a == "dob" else vocab[a]) for a in attrs},
            "ambiguous_facts": ambiguous, "n_facts": int(len(keys)),
            "bytes_per_fact": round(lat.storage_bytes() / len(keys), 2),
-           "nodes": lat.n_nodes, "lattice_file": "lattice.npz", "source_csv": os.path.abspath(csv_path)}
-    with open(os.path.join(store, "manifest.json"), "w", encoding="utf-8") as f:
-        json.dump(man, f, ensure_ascii=False)
+           "nodes": lat.n_nodes, "lattice_file": "lattice.npz", "source_csv": source_csv,
+           "roots": [lat.root]}
+    with _store_lock(store):
+        lat.save(os.path.join(store, "lattice.npz"))
+        amb_path = os.path.join(store, "ambiguous.npy")
+        np.save(amb_path + ".tmp.npy", np.array(sorted(ambiguous_keys), dtype=np.uint64))
+        os.replace(amb_path + ".tmp.npy", amb_path)
+        with open(os.path.join(store, "persons.tsv"), "w", encoding="utf-8") as f:
+            for e, nm in zip(persons, norms):
+                f.write(f"{e['name']}\t{nm}\n")
+        with open(os.path.join(store, "linker.json"), "w", encoding="utf-8") as f:
+            json.dump({"exact": csr_json(ex_idx), "token": csr_json(tok_idx), "tri": csr_json(tri_idx)}, f, ensure_ascii=False)
+        _write_manifest(store, man)
     return {"ok": True, "store": store, "persons": len(persons), "facts": int(len(keys)),
             "depth": depth, "bytes_per_fact": man["bytes_per_fact"], "ambiguous_facts": ambiguous}
 
 
 TEXT_PATTERNS = [
+    (r"(?P<e>.+?) was founded in (?P<v>\d{4})", "founded"),
+    (r"(?P<e>.+?) is headquartered in (?P<v>[^.]+?)\.", "headquarters"),
+    (r"(?P<e>.+?)'s headquarters (?:is|are) in (?P<v>[^.]+?)\.", "headquarters"),
+    (r"(?P<e>.+?) has a population of (?P<v>[\d,]+)", "population"),
+    (r"(?P<e>.+?), (?:the )?CEO of (?P<v>[^.,]+?)(?:,|\.)", "employer"),
     (r"(?P<e>.+?) was born in (?P<v>[^.]+?)\.", "birthplace"),
     (r"(?P<e>.+?) works at (?P<v>[^.]+?)\.", "employer"),
     (r"(?P<e>.+?) is employed by (?P<v>[^.]+?)\.", "employer"),
     (r"(?P<e>.+?)'s (?P<a>birthplace|employer|occupation|capital|population) is (?P<v>[^.]+?)\.", None),
     (r"(?P<e>.+?) is a (?P<v>[^.]+?)\.", "occupation"),
 ]
+
+_HONORIFICS = {"dr", "mr", "mrs", "ms", "prof", "professor", "sir", "dame", "rev"}
+
+
+def _clean_entity(raw):
+    """Reduce a greedy captured prefix to its main proper-noun span."""
+    toks = [t.strip(",") for t in raw.strip().split()]
+    spans, cur = [], []
+    for t in toks:
+        if t[:1].isupper() or t.lower() in {"de", "del", "van", "von", "der", "di", "da", "la", "le", "i", "y"}:
+            cur.append(t)
+        else:
+            if cur: spans.append(cur)
+            cur = []
+    if cur: spans.append(cur)
+    if not spans:
+        return raw.strip().strip(",")
+    best = max(spans, key=lambda sp: (sum(1 for t in sp if t[:1].isupper()), len(sp)))
+    while best and best[0].strip(".").lower() in _HONORIFICS:
+        best = best[1:]
+    return " ".join(best).strip(", ")
+
+
+def _clean_value(v):
+    v = v.strip().strip(",")
+    v = re.split(r"\s+in\s+\d{4}\b.*$", v)[0]
+    v = re.split(r"\s+since\s+\d{4}\b.*$", v)[0]
+    v = re.split(r",?\s+and\s+(?:previously|formerly|later)\b.*$", v)[0]
+    return v.strip().rstrip(",").strip()
 
 
 def extract_text_facts(text):
@@ -143,7 +253,11 @@ def extract_text_facts(text):
         for pat, attr in TEXT_PATTERNS:
             m = re.match(pat, ln)
             if m:
-                rows.append({"entity": m.group("e").strip(), "attribute": attr or m.group("a"), "value": m.group("v").strip()})
+                a = attr or m.group("a")
+                v = _clean_value(m.group("v"))
+                if a == "birthplace" and re.fullmatch(r"\d{4}", v):
+                    a = "dob"  # "was born in 1867" is a birth year, not a place
+                rows.append({"entity": _clean_entity(m.group("e")), "attribute": a, "value": v})
                 hit = True; break
         matched += int(hit)
     return rows, {"lines": len(lines), "matched": matched, "unmatched": len(lines) - matched, "facts": len(rows)}
@@ -165,61 +279,163 @@ def ingest_text(text_path, store):
             "persons": summary["persons"], "facts": summary["facts"]}
 
 
-def query_entity(store, entity, attr):
+NEGATION_PHRASES = ["no longer", "never worked", "never employed", "does not work",
+                    "did not work", "formerly worked", "former employer"]
+
+
+def query_entity(store, entity, attr, root_index=None):
     man, lat = load_store(store)
-    if attr not in man["attrs"]:
-        raise ValueError(f"unknown attribute {attr!r}; available: {man['attrs']}")
+    attr = _canonical_attr(man, attr)
     linker = load_persisted_linker(store, man)
     ent, how = linker.link(entity)
     if ent is None:
         return {"answered": False, "how": how, "entity": entity, "attribute": attr}
-    v = do_lookup(man, lat, ent, attr)
-    return {"answered": v is not None, "how": how, "entity": linker.names[ent],
-            "attribute": attr, "value": v}
+    ai = man["attrs"].index(attr)
+    key = (ai << man["ent_bits"]) | int(ent)
+    root_id = _resolve_root(man, lat, root_index)
+    v = do_lookup(man, lat, ent, attr, root_id=root_id)
+    if v is None:
+        return {"answered": False, "how": "missing-fact", "entity": linker.names[ent], "attribute": attr}
+    out = {"answered": True, "how": how, "entity": linker.names[ent], "attribute": attr, "value": v}
+    if key in _load_ambiguous(store):
+        out["multi_valued"] = True
+        out["warning"] = "multiple values stored for this fact; returning the first (sorted)"
+    return out
 
 
-def query_text(store, question):
+def _contextual_resolve(linker, man, lat, question):
+    """Resolve an ambiguous mention using other question tokens: score each
+    candidate person by overlap between their stored values and the rest of
+    the question. Returns (ent_idx, "contextual") or (None, "ambiguous")."""
+    from linkutil import capital_spans as _spans
+    candidates = []
+    for sp in _spans(question):
+        lst = linker.exact_lookup(normalize(sp))
+        if len(lst) > 1:
+            candidates = list(lst); break
+    if not candidates:
+        return None, "ambiguous"
+    qtoks = set(normalize(question).split())
+    scores = []
+    for ent in candidates:
+        vtoks = set()
+        for a in man["attrs"]:
+            v = do_lookup(man, lat, ent, a)
+            if v: vtoks |= set(normalize(str(v)).split())
+        scores.append((len(qtoks & vtoks), ent))
+    scores.sort(reverse=True)
+    if scores and scores[0][0] > 0 and (len(scores) == 1 or scores[0][0] > scores[1][0]):
+        return scores[0][1], "contextual"
+    return None, "ambiguous"
+
+
+def query_text(store, question, root_index=None):
+    ql = question.lower()
+    if any(ph in ql for ph in NEGATION_PHRASES):
+        return {"answered": False, "how": "negation-unsupported", "question": question}
     man, lat = load_store(store)
     linker = load_persisted_linker(store, man)
     ent, ai, how = find_entity(question, linker, attrs=man["attrs"])
+    if ent is None and how == "ambiguous":
+        ent2, how2 = _contextual_resolve(linker, man, lat, question)
+        if ent2 is not None:
+            ent, how = ent2, how2
     if ent is None:
         return {"answered": False, "how": how, "question": question}
-    if ai >= len(man["attrs"]):
+    if ai < 0 or ai >= len(man["attrs"]):
         return {"answered": False, "how": "unknown-attribute", "question": question}
     attr = man["attrs"][ai]
-    v = do_lookup(man, lat, ent, attr)
-    return {"answered": v is not None, "how": how, "entity": linker.names[ent],
-            "attribute": attr, "value": v, "question": question}
+    key = (ai << man["ent_bits"]) | int(ent)
+    root_id = _resolve_root(man, lat, root_index)
+    v = do_lookup(man, lat, ent, attr, root_id=root_id)
+    if v is None:
+        return {"answered": False, "how": "missing-fact", "entity": linker.names[ent],
+                "attribute": attr, "question": question}
+    out = {"answered": True, "how": how, "entity": linker.names[ent],
+           "attribute": attr, "value": v, "question": question}
+    if key in _load_ambiguous(store):
+        out["multi_valued"] = True
+        out["warning"] = "multiple values stored for this fact; returning the first (sorted)"
+    return out
+
+
+def _mutate(store, entity, attr, code, expect_present=False):
+    """Locked load-modify-save shared by update/delete. code=-1 deletes.
+    With expect_present, a missing fact returns how='missing-fact' unmutated."""
+    with _store_lock(store):
+        man, lat = load_store(store, writable=True)
+        attr = _canonical_attr(man, attr)
+        linker = load_persisted_linker(store, man)
+        ent, how = linker.link(entity)
+        if ent is None:
+            return {"how": how}, man, lat, None, None, None
+        ai = man["attrs"].index(attr)
+        key = (ai << man["ent_bits"]) | int(ent)
+        old_value = do_lookup(man, lat, ent, attr)
+        if expect_present and old_value is None:
+            return {"how": "missing-fact", "entity": linker.names[ent], "attribute": attr,
+                    "previous_value": None}, man, lat, ent, attr, key
+        nodes_before = lat.n_nodes
+        if "roots" not in man or not man["roots"]:
+            man["roots"] = [lat.root]
+        lat.root = lat.update(lat.root, key, int(code))
+        if old_value is None and int(code) >= 0:
+            man["n_facts"] = int(man.get("n_facts", 0)) + 1
+        lat.save(os.path.join(store, man.get("lattice_file", "lattice.npz")))
+        man["roots"].append(lat.root)
+        man["nodes"] = lat.n_nodes
+        _write_manifest(store, man)
+        amb = _load_ambiguous(store)
+        amb.discard(key)
+        np.save(os.path.join(store, "ambiguous.npy.tmp.npy"), np.array(sorted(amb), dtype=np.uint64))
+        os.replace(os.path.join(store, "ambiguous.npy.tmp.npy"), os.path.join(store, "ambiguous.npy"))
+        result = {"entity": linker.names[ent], "attribute": attr, "how": how,
+                  "previous_value": old_value, "nodes_added": lat.n_nodes - nodes_before,
+                  "root_index": len(man["roots"]) - 1}
+        return result, man, lat, ent, attr, key
 
 
 def update_fact(store, entity, attr, value):
-    man, lat = load_store(store)
-    if attr not in man["attrs"]:
-        raise ValueError(f"unknown attribute {attr!r}; available: {man['attrs']}")
-    linker = load_persisted_linker(store, man)
-    ent, how = linker.link(entity)
-    if ent is None:
-        return {"updated": False, "how": how, "entity": entity, "attribute": attr}
+    man0, _ = load_store(store)
+    attr = _canonical_attr(man0, attr)
     if attr == "dob":
         try: code = int(value)
         except ValueError: raise ValueError(f"dob value must be a year integer, got {value!r}")
-    else:
+        result, *_ = _mutate(store, entity, attr, code)
+        if "entity" not in result:
+            return {"updated": False, "how": result["how"], "entity": entity, "attribute": attr}
+        result = {"updated": True, **result}
+        result["value"] = str(code)
+        return result
+    # vocab handling must happen under the same lock as the mutation;
+    # do a first locked pass that resolves/extends vocab, then mutate.
+    with _store_lock(store):
+        man, lat = load_store(store, writable=True)
         vocab = man["vocab"][attr]
         if value in vocab:
             code = vocab.index(value)
         else:
-            code = len(vocab); vocab.append(value); man["vocab"][attr] = vocab
-    ai = man["attrs"].index(attr)
-    key = (ai << man["ent_bits"]) | int(ent)
-    nodes_before = lat.n_nodes
-    lat.root = lat.update(lat.root, key, int(code))
-    lat.save(os.path.join(store, man.get("lattice_file", "lattice.npz")))
-    man["nodes"] = lat.n_nodes
-    with open(os.path.join(store, "manifest.json"), "w", encoding="utf-8") as f:
-        json.dump(man, f, ensure_ascii=False)
-    v = do_lookup(man, lat, ent, attr)
-    return {"updated": True, "how": how, "entity": linker.names[ent],
-            "attribute": attr, "value": v, "nodes_added": lat.n_nodes - nodes_before}
+            code = len(vocab); vocab.append(value)
+        man["vocab"][attr] = vocab
+        _write_manifest(store, man)
+    result, *_ = _mutate(store, entity, attr, code)
+    if "entity" not in result:
+        return {"updated": False, "how": result["how"], "entity": entity, "attribute": attr}
+    result = {"updated": True, **result}
+    result["value"] = value
+    return result
+
+
+def delete_fact(store, entity, attr):
+    result, *_ = _mutate(store, entity, attr, -1, expect_present=True)
+    if result.get("how") == "missing-fact":
+        return {"deleted": False, "how": "missing-fact", "entity": result.get("entity", entity), "attribute": result.get("attribute", attr)}
+    if "entity" not in result:
+        return {"deleted": False, "how": result["how"], "entity": entity, "attribute": attr}
+    out = {"deleted": True, "how": result["how"], "entity": result["entity"],
+           "attribute": result["attribute"], "previous_value": result.get("previous_value"),
+           "nodes_added": result["nodes_added"], "root_index": result.get("root_index")}
+    return out
 
 
 def store_stats(store):
@@ -228,7 +444,7 @@ def store_stats(store):
             "format": man.get("format", 1), "facts": man["n_facts"],
             "attrs": man["attrs"], "depth": man["depth"], "nodes": lat.n_nodes,
             "bytes_per_fact": man["bytes_per_fact"], "ambiguous_facts": man["ambiguous_facts"],
-            "source_csv": man.get("source_csv")}
+            "roots": len(man.get("roots", [])), "source_csv": man.get("source_csv")}
 
 
 def list_stores(root):

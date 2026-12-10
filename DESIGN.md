@@ -342,7 +342,7 @@ Headlines:
   332M q/s at 10M facts; MPHF 412M q/s at 1M). Kernels: clang→llc→ptxas.
 - **Phase 2:** Co-trained patcher with a small open LM; held-out-fact test.
 - **Phase 3 (partially done):** compiled a real Wikidata corpus (7,511 people,
-  22,263 facts) and measured end-to-end: LOOM 0.905 accuracy / 0.9996 answered
+  22,263 facts) and measured end-to-end: LOOM 0.928 accuracy / 0.9996 answered
   precision vs BM25 0.411 / hashed-embedding 0.375 on identical paraphrased
   questions; multi-hop country-of-birth 0.954 end-to-end; temporal as-of
   snapshots 1.000 vs 0.162 latest-only. Remaining: learned linker (current

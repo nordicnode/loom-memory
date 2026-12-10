@@ -85,11 +85,11 @@ Measured on this repo’s benchmarks (details + caveats in [`results/RESULTS.md`
 | Scale verified | 10M facts, **0 errors** (full-corpus verification, CPU + GPU) |
 | Storage | **3.3 bytes/fact** (radix lattice at 10M, compiler-chosen per block) |
 | GPU lookup | radix walk **3.0 ns/query — 332M queries/s** (GTX 1660 SUPER, batch) |
-| Real-world accuracy | Wikidata people: **90.5%** end-to-end, **99.96%** precision on answered questions (BM25 baseline: 41%) |
+| Real-world accuracy | Wikidata people: **92.8%** end-to-end, **99.96%** precision on answered questions (BM25 baseline: 41%) |
 | Temporal queries | as-of snapshots **100%** vs 16% for a latest-only store |
 | Updates | ~depth new nodes per changed fact; every old version stays queryable |
 
-Honest limits: a plain hash map is still faster for single CPU point lookups (LOOM wins on size, batching, and versioning); GPU timings exclude data transfer and the LLM; the embedding baseline in our tests is a weak hashed-token encoder, not a production model. LOOM complements semantic/vector search — it replaces the *exact-fact* layer, it doesn’t do fuzzy document discovery.
+Honest limits: a plain hash map is still faster for single CPU point lookups (LOOM wins on size, batching, and versioning); GPU timings exclude data transfer and the LLM; the embedding baseline in our tests is a weak hashed-token encoder, not a production model. LOOM complements semantic/vector search — it replaces the *exact-fact* layer, it doesn’t do fuzzy document discovery. CLI invocations cost ~0.2 s of process startup regardless of lookup speed (nanoseconds are the in-process lattice walk, not shells). Sparse stores are exact: missing facts return `missing-fact` abstentions, never a neighbour’s value.
 
 ## How it works
 
