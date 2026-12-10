@@ -83,7 +83,9 @@ TOOLS = {
     "loom_query": (
         "Exact lookup in a LOOM store: entity name + attribute name. "
         "Returns {answered, how, entity, attribute, value}; answered=false "
-        "means the linker abstained (ambiguous/unknown) -- do not guess.",
+        "means there is no answer -- how is 'abstain'/'ambiguous' for an "
+        "unknown entity and 'unknown-attribute' (with the available attribute "
+        "list) for an attribute the store does not have. Do not guess.",
         _schema({"store_path": _str(), "entity": _str(), "attribute": _str(),
                  "root": {"type": "integer", "description": "temporal root index (0 = ingest snapshot); omit for latest"}},
                 ["store_path", "entity", "attribute"]),
