@@ -95,3 +95,24 @@ show 6 and 300 at the same time without contradiction.
   build path with the same semantics.
 - **GPU** (`core/gpu_*`) walks the same lattice shape on the device; the host
   reads results back per batch.
+
+## Repository map
+
+| Path | What |
+|---|---|
+| `prototype/` | Python lattice library, linker, CLI (`./loom`), MCP server, web UI, test suites |
+| `core/` | C engine, C library bindings, GPU kernels and host code |
+| `data/` | bundled Wikidata samples (CC0; see [../data/DATA.md](../data/DATA.md)) |
+| `results/` | raw benchmark logs and caveats |
+| `docs/` | the reference documents: CLI, prose, architecture, agent use |
+
+## Build targets
+
+```bash
+make test          # twelve suites: library, CLI, MCP, web UI, prose, fuzz, oracle
+make bench-quick   # smoke benchmark
+make c             # C engine, 1M facts
+make lib           # C library for the faster Python build path
+make gpu           # rebuild the GPU kernel (needs ptxas, clang, llc)
+make clean         # remove caches and built binaries
+```
