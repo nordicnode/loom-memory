@@ -8,7 +8,8 @@ stdout is reserved exclusively for protocol messages; logs go to stderr.
 Tools (all paths are filesystem paths on the machine running this server):
   loom_ingest_csv    compile a CSV (wikidata_people format or entity,attribute,value) into a store
   loom_ingest_text   extract simple prose facts, then ingest
-  loom_query         exact entity+attribute lookup in a store (accepts registered aliases)
+  loom_query         lookup by entity (+attribute), by entity alone, or by attribute + value (reverse)
+  loom_who           reverse lookup: every entity holding one value (alias-aware)
   loom_query_text    natural-question lookup (linker + lattice)
   loom_query_texts   answer a list of natural questions in one call
   loom_update        persistent single-fact update (path-copying)
@@ -86,19 +87,33 @@ TOOLS = {
             check_path(a["text_path"], "text_path"), check_path(a["store_path"], "store_path")),
     ),
     "loom_query": (
-        "Exact lookup in a LOOM store: entity name + attribute name. "
-        "Returns {answered, how, entity, attribute, value}; answered=false "
-        "means there is no answer -- how is 'abstain'/'ambiguous' for an "
-        "unknown or duplicated entity, 'ambiguous' with multi_valued=true when "
-        "the fact holds several values, and 'unknown-attribute' (with the "
-        "available attribute list plus close-name suggestions) for an attribute "
-        "the store does not have. A registered alias is accepted as the "
-        "attribute name. Do not guess.",
+        "Look up a LOOM store. Give entity + attribute for \"what is X's Y\". "
+        "Give entity alone for every fact stored about that entity. Give "
+        "attribute + value for the reverse question \"which entities have "
+        "this value\"; that answer carries {answered, attribute, value, "
+        "entities} with the entity names sorted. answered=false means there "
+        "is no answer -- how is 'abstain'/'ambiguous' for an unknown or "
+        "duplicated entity, 'ambiguous' with multi_valued=true when the fact "
+        "holds several values, 'missing-value' when no entity holds the "
+        "value, and 'unknown-attribute' (with the available attribute list "
+        "plus close-name suggestions) for an attribute the store does not "
+        "have. A registered alias is accepted as the attribute name. Do not "
+        "guess.",
         _schema({"store_path": _str(), "entity": _str(), "attribute": _str(),
+                 "value": _str({"description": "reverse lookup: every entity holding this value (needs attribute)"}),
                  "root": {"type": "integer", "description": "temporal root index (0 = ingest snapshot); omit for latest"}},
-                ["store_path", "entity", "attribute"]),
-        lambda a: loom_core.query_entity(
-            check_path(a["store_path"], "store_path"), a["entity"], a["attribute"], root_index=a.get("root")),
+                ["store_path"]),
+        lambda a: _query_tool(check_path(a["store_path"], "store_path"), a),
+    ),
+    "loom_who": (
+        "Reverse lookup: every entity that holds this value for this attribute, "
+        "for example \"who works at Google\". Returns {answered, attribute, "
+        "value, entities} with sorted entity names. An unknown value abstains "
+        "with answered=false and how='missing-value'.",
+        _schema({"store_path": _str(), "attribute": _str(), "value": _str()},
+                ["store_path", "attribute", "value"]),
+        lambda a: loom_core.reverse_lookup(check_path(a["store_path"], "store_path"),
+                                           a["attribute"], a["value"]),
     ),
     "loom_query_text": (
         "Natural-question lookup: links the mentioned entity, parses the "
@@ -201,6 +216,23 @@ TOOLS = {
                                              a["questions"]),
     ),
 }
+
+
+def _query_tool(store, a):
+    """One tool for the three lookup shapes: entity+attribute, entity alone,
+    attribute+value (reverse). The arguments decide which one runs."""
+    entity, attr, value = a.get("entity"), a.get("attribute"), a.get("value")
+    if entity is not None and value is not None:
+        raise ValueError("use either entity or value, not both")
+    if value is not None:
+        if not attr:
+            raise ValueError("value needs attribute: it answers 'which entities have this value'")
+        return loom_core.reverse_lookup(store, attr, value, root_index=a.get("root"))
+    if entity is None:
+        raise ValueError("either entity or value is required")
+    if not attr:
+        return loom_core.entity_summary(store, entity, root_index=a.get("root"))
+    return loom_core.query_entity(store, entity, attr, root_index=a.get("root"))
 
 
 def tools_list():
