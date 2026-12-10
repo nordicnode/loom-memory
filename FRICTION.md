@@ -108,3 +108,16 @@ make bench-quick                              # smoke benchmark
 21. Remaining: binary CSR for the linker index (JSON today), C-side
     persistent updates, learned linker (embedding rescue measured at
     +0.13pts — not adopted), full document-corpus benchmark.
+
+## v11 ingest hygiene (external review round)
+
+22. **Negative dob collided with the -1 absent sentinel** (BCE years
+    returned missing-fact). Fixed: dob is offset-encoded (+100000) in new
+    stores; legacy stores without `dob_offset` decode raw for compatibility.
+    Non-numeric dob now errors with a clear message naming the entity.
+23. **Attribute casing split one attribute into two** at ingest. Attribute
+    names canonicalise to lowercase in `_build_store` (case-variant values
+    merge and flag multi-valued); queries were already case-insensitive.
+24. **Empty entity/value rows were stored as facts.** Now stripped and
+    skipped with a `skipped_rows` count in ingest/merge summaries and stats;
+    padded names/values/attributes are trimmed at ingest.

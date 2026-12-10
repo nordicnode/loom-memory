@@ -101,6 +101,23 @@ def _store_total_bytes(store):
     return total
 
 
+DOB_OFFSET = 100000  # stored dob code = year + DOB_OFFSET (negative years stay > 0; -1 is the absent sentinel)
+
+
+def _parse_year(v, entity_name=""):
+    s = str(v).strip()
+    try:
+        y = int(s)
+    except ValueError:
+        try:
+            y = int(s[:4])
+        except (ValueError, TypeError):
+            raise ValueError(f"invalid dob value {v!r} for entity {entity_name!r}: expected a year integer")
+    if y < -99999:
+        raise ValueError(f"invalid dob value {v!r} for entity {entity_name!r}: year out of supported range (-99999..)")
+    return y
+
+
 def _now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -225,7 +242,7 @@ def decode_value(man, attr, code):
     if code < 0:
         return None
     if attr == "dob":
-        return str(code)
+        return str(code - int(man.get("dob_offset", 0)))
     vocab = man["vocab"].get(attr, [])
     return vocab[code] if 0 <= code < len(vocab) else str(code)
 
@@ -250,7 +267,8 @@ def _persons_from_csv(csv_path):
             if r.get("birthPlaceLabel"): e["birthplace"].add(r["birthPlaceLabel"])
             if r.get("employerLabel"): e["employer"].add(r["employerLabel"])
             d = r.get("dob") or ""
-            if d[:1].isdigit(): e["dob"].add(int(d[:4]))
+            if d[:1].isdigit() or d[:1] == "-":
+                e["dob"].add(_parse_year(d, r["personLabel"]))
         attrs = ["birthplace", "employer", "dob"]
     elif {"entity", "attribute", "value"} <= fields:
         for r in rows:
@@ -276,13 +294,42 @@ def ingest_people(people, attrs, store):
 
 
 def _build_store(people, attrs, store, max_persons=None, source_csv=None):
-    persons = sorted(people.values(), key=lambda e: normalize(e["name"]))
+    # Ingest hygiene (v11): canonical lowercase attributes (case variants
+    # merge their value sets), stripped names, empty entity/value rows
+    # skipped and counted rather than stored as facts.
+    canon_attrs = []
+    for a in attrs:
+        la = str(a).strip().lower()
+        if la and la not in canon_attrs:
+            canon_attrs.append(la)
+    skipped_rows = 0
+    clean_people = []
+    for e in people.values():
+        name = str(e.get("name", "")).strip()
+        if not name:
+            skipped_rows += 1
+            continue
+        ce = {"name": name}
+        for orig_a, vals in e.items():
+            if orig_a == "name":
+                continue
+            la = str(orig_a).strip().lower()
+            if not la:
+                skipped_rows += 1
+                continue
+            cleaned = {str(v).strip() for v in (vals if isinstance(vals, (set, list, tuple)) else {vals})}
+            cleaned.discard("")
+            if cleaned:
+                ce.setdefault(la, set()).update(cleaned)
+        clean_people.append(ce)
+    attrs = canon_attrs
+    persons = sorted(clean_people, key=lambda e: normalize(e["name"]))
     if max_persons:
         persons = persons[:max_persons]
     vocab = {}
     for a in attrs:
         if a == "dob":
-            vocab[a] = sorted({int(v) for e in persons for v in e.get(a, [])})
+            vocab[a] = sorted({_parse_year(v, e["name"]) for e in persons for v in e.get(a, [])})
         else:
             vocab[a] = sorted({v for e in persons for v in e.get(a, [])})
     vmap = {a: {v: i for i, v in enumerate(vocab[a])} for a in attrs}
@@ -298,7 +345,7 @@ def _build_store(people, attrs, store, max_persons=None, source_csv=None):
             if len(vs) > 1:
                 ambiguous += 1; ambiguous_keys.append((ai << ent_bits) | idx)
             keys.append((ai << ent_bits) | idx)
-            vals.append(int(vs[0]) if a == "dob" else vmap[a][vs[0]])
+            vals.append((_parse_year(vs[0], e["name"]) + DOB_OFFSET) if a == "dob" else vmap[a][vs[0]])
     if not keys:
         raise ValueError("no facts extracted from input")
     keys = np.array(keys, dtype=np.uint64); vals = np.array(vals, dtype=np.int32)
@@ -313,7 +360,9 @@ def _build_store(people, attrs, store, max_persons=None, source_csv=None):
            "ambiguous_facts": ambiguous, "n_facts": int(len(keys)),
            "bytes_per_fact": round(lat.storage_bytes() / len(keys), 2),
            "nodes": lat.n_nodes, "lattice_file": "lattice.npz", "source_csv": source_csv,
-           "roots": [lat.root]}
+           "skipped_rows": skipped_rows, "roots": [lat.root]}
+    if "dob" in attrs:
+        man["dob_offset"] = DOB_OFFSET
     with _store_lock(store):
         lat.save(os.path.join(store, "lattice.npz"))
         _append_provenance(store, {"ts": _now_iso(), "op": "ingest",
@@ -327,7 +376,8 @@ def _build_store(people, attrs, store, max_persons=None, source_csv=None):
     total_b = _store_total_bytes(store)
     return {"ok": True, "store": store, "persons": len(persons), "facts": int(len(keys)),
             "depth": depth, "bytes_per_fact": man["bytes_per_fact"], "ambiguous_facts": ambiguous,
-            "store_bytes_total": total_b, "total_bytes_per_fact": round(total_b / max(1, len(keys)), 2)}
+            "store_bytes_total": total_b, "total_bytes_per_fact": round(total_b / max(1, len(keys)), 2),
+            "skipped_rows": skipped_rows}
 
 
 TEXT_PATTERNS = [
@@ -606,8 +656,7 @@ def update_fact(store, entity, attr, value, create_entity=False, create_attribut
         if ent0 is None and how0 == "abstain":
             _rebuilt = _rebuilt or bool(add_entity(store, entity).get("rebuilt"))
     if attr == "dob":
-        try: code = int(value)
-        except ValueError: raise ValueError(f"dob value must be a year integer, got {value!r}")
+        code = _parse_year(value, entity) + int(man0.get("dob_offset", 0))
         result, *_ = _mutate(store, entity, attr, code, source=source, confidence=confidence)
         if "entity" not in result:
             return {"updated": False, "how": result["how"], "entity": entity, "attribute": attr}
@@ -705,6 +754,9 @@ def _append_root(man, root_id):
 def add_entity(store, name):
     """Append a new entity without recompiling when bit capacity allows;
     rebuild (with reset temporal history) only when capacity is exceeded."""
+    name = str(name).strip()
+    if not name:
+        raise ValueError("entity name must be non-empty")
     with _store_lock(store):
         man = json.load(open(os.path.join(store, "manifest.json"), encoding="utf-8"))
         names = _store_names(store, man)
@@ -733,8 +785,11 @@ def add_entity(store, name):
 
 
 def add_attribute(store, attr):
-    """Append a new attribute (empty vocab) without recompiling when the
-    attribute-bit capacity allows; rebuild only when it is exhausted."""
+    """Append a new attribute (canonical lowercase) without recompiling when
+    the attribute-bit capacity allows; rebuild only when it is exhausted."""
+    attr = str(attr).strip().lower()
+    if not attr:
+        raise ValueError("attribute name must be non-empty")
     with _store_lock(store):
         man = json.load(open(os.path.join(store, "manifest.json"), encoding="utf-8"))
         low = {a.lower(): a for a in man["attrs"]}
@@ -744,6 +799,8 @@ def add_attribute(store, attr):
         if len(man["attrs"]) < (1 << int(man["attr_bits"])):
             man["attrs"].append(attr)
             man["vocab"][attr] = []
+            if attr == "dob" and "dob_offset" not in man:
+                man["dob_offset"] = DOB_OFFSET
             _append_root(man, _latest_root_id(store, man))
             _write_manifest(store, man)
             _invalidate_cache(store)
@@ -756,26 +813,35 @@ def add_attribute(store, attr):
 
 
 def _read_fact_rows(csv_path):
-    """Parse wikidata-format or generic triples CSV into (name, attr, value_str) rows."""
-    rows = list(csv.DictReader(open(csv_path, encoding="utf-8-sig")))
-    if not rows:
+    """Parse wikidata-format or generic triples CSV into (name, attr, value_str) rows.
+    Attribute names are canonicalised to lowercase; rows with empty
+    entity/attribute/value are skipped and counted."""
+    rows_raw = list(csv.DictReader(open(csv_path, encoding="utf-8-sig")))
+    if not rows_raw:
         raise ValueError(f"{csv_path}: no data rows")
-    fields = set(rows[0].keys())
-    out = []
+    fields = set(rows_raw[0].keys())
+    out, skipped = [], 0
+    def _add(nm, a, v):
+        nonlocal skipped
+        nm, a, v = str(nm).strip(), str(a).strip().lower(), str(v).strip()
+        if not nm or not a or not v:
+            skipped += 1
+            return
+        out.append((nm, a, v))
     if "personLabel" in fields:
-        for r in rows:
+        for r in rows_raw:
             nm = r["personLabel"]
-            if r.get("birthPlaceLabel"): out.append((nm, "birthplace", r["birthPlaceLabel"]))
-            if r.get("employerLabel"): out.append((nm, "employer", r["employerLabel"]))
+            if r.get("birthPlaceLabel"): _add(nm, "birthplace", r["birthPlaceLabel"])
+            if r.get("employerLabel"): _add(nm, "employer", r["employerLabel"])
             d = r.get("dob") or ""
-            if d[:1].isdigit(): out.append((nm, "dob", d[:4]))
+            if d[:1].isdigit() or d[:1] == "-": _add(nm, "dob", str(_parse_year(d, nm)))
     elif {"entity", "attribute", "value"} <= fields:
-        for r in rows:
-            out.append((r["entity"], r["attribute"], r["value"]))
+        for r in rows_raw:
+            _add(r["entity"], r["attribute"], r["value"])
     else:
         raise ValueError(f"{csv_path}: unrecognised format; expected wikidata_people columns "
                          f"(person,personLabel,...) or generic (entity,attribute,value); got {sorted(fields)}")
-    return out
+    return out, skipped
 
 
 def merge_csv(store, csv_path, source=None):
@@ -786,7 +852,7 @@ def merge_csv(store, csv_path, source=None):
     (temporal history resets, reported in the result). Existing facts are
     overwritten last-wins and counted. One provenance event per merged fact.
     """
-    rows = _read_fact_rows(csv_path)
+    rows, skipped_rows = _read_fact_rows(csv_path)
     with _store_lock(store):
         man, lat = load_store(store, writable=True)
         names = _store_names(store, man)
@@ -831,7 +897,7 @@ def merge_csv(store, csv_path, source=None):
                 _append_provenance(store, {"ts": _now_iso(), "op": "merge", "source": source or csv_path,
                                            "entity": nm, "attribute": a, "value": v, "root_index": 0})
             _invalidate_cache(store)
-            return {"merged": True, "facts": len(rows), "new_entities": new_entities,
+            return {"merged": True, "facts": len(rows), "skipped_rows": skipped_rows, "new_entities": new_entities,
                     "new_attributes": new_attrs, "overwritten": overwritten, "rebuilt": True, "summary": summary}
         # append path: extend schema in memory, apply updates on the loaded lattice
         for a in new_attrs:
@@ -851,7 +917,7 @@ def merge_csv(store, csv_path, source=None):
             if old is not None and str(old) != str(v):
                 overwritten += 1
             if canon == "dob":
-                code = int(v)
+                code = _parse_year(v, nm) + int(man.get("dob_offset", 0))
             else:
                 vocab = man["vocab"][canon]
                 if v in vocab: code = vocab.index(v)
@@ -879,7 +945,7 @@ def merge_csv(store, csv_path, source=None):
                                        "value": ev["value"], "previous_value": ev["previous_value"],
                                        "root_index": root_index})
         _invalidate_cache(store)
-        return {"merged": True, "facts": len(rows), "new_entities": new_entities,
+        return {"merged": True, "facts": len(rows), "skipped_rows": skipped_rows, "new_entities": new_entities,
                 "new_attributes": new_attrs, "overwritten": overwritten, "rebuilt": False,
                 "root_index": root_index}
 
@@ -896,7 +962,8 @@ def store_stats(store):
             "store_bytes_total": total_b,
             "total_bytes_per_fact": round(total_b / max(1, int(man["n_facts"])), 2),
             "ambiguous_facts": man["ambiguous_facts"],
-            "roots": len(man.get("roots", [])), "source_csv": man.get("source_csv")}
+            "roots": len(man.get("roots", [])), "skipped_rows": man.get("skipped_rows", 0),
+            "source_csv": man.get("source_csv")}
 
 
 def list_stores(root):

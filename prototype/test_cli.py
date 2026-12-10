@@ -114,4 +114,27 @@ check("facts preserved across rebuild (root0)", out.get("value") == "X1")
 # demo fallback to bundled sample when csv missing (pip-installed layout)
 rc, out = run("demo", "--csv", os.path.join(tmp, "nonexistent.csv"), "--store", os.path.join(tmp, "demo_fb"))
 check("demo falls back to bundled sample", rc == 0 and out.get("source") == "bundled-sample" and len(out.get("demo_answers", [])) == 3)
+# ingest hygiene (v11 review): negative dob, attr casing merge, empty rows, padded names
+hyg_csv = os.path.join(tmp, "hyg.csv")
+with open(hyg_csv, "w", newline="") as f:
+    w = csv.writer(f)
+    w.writerows([["entity", "attribute", "value"],
+                 ["Bob Ancient", "dob", "-44"], ["Old Person", "dob", "1815"],
+                 ["Casey", "Employer", "Acme"], ["Casey", "employer", "Globex"],
+                 ["", "employer", "GhostInc"], ["  Padded Name  ", "employer", "PaddedCo"]])
+hyg_store = os.path.join(tmp, "hygstore")
+rc, out = run("ingest", "--csv", hyg_csv, "--store", hyg_store)
+check("hygiene ingest ok + skipped counted", rc == 0 and out.get("skipped_rows", 0) >= 1)
+rc, out = run("query", "--store", hyg_store, "--entity", "Bob Ancient", "--attr", "dob")
+check("negative dob round-trips", out.get("value") == "-44")
+rc, out = run("query", "--store", hyg_store, "--entity", "Casey", "--attr", "Employer")
+v1 = out.get("value")
+rc, out = run("query", "--store", hyg_store, "--entity", "Casey", "--attr", "employer")
+check("attr casing merged (same answer, multi_valued flagged)", out.get("value") == v1 and out.get("multi_valued") is True)
+rc, out = run("query", "--store", hyg_store, "--entity", "Padded Name", "--attr", "employer")
+check("padded name stored clean", out.get("value") == "PaddedCo" and out.get("entity") == "Padded Name")
+bad_csv = os.path.join(tmp, "bad.csv")
+open(bad_csv, "w").write("entity,attribute,value\nBob,dob,abc\n")
+rc, out = run("ingest", "--csv", bad_csv, "--store", os.path.join(tmp, "badstore"))
+check("non-numeric dob -> clean error", rc == 2 and "invalid dob" in out.get("error", ""))
 print("ALL CLI TESTS PASSED")
