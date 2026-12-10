@@ -65,7 +65,8 @@ TOOLS = {
     "loom_ingest_csv": (
         "Compile a CSV into a LOOM store. Accepts wikidata_people columns "
         "(person,personLabel,birthPlaceLabel,employerLabel,dob) or generic "
-        "triples (entity,attribute,value). Returns ingest summary.",
+        "triples (entity,attribute,value), with or without a header row. "
+        "Returns ingest summary.",
         _schema({"csv_path": _str(), "store_path": _str(),
                  "max_persons": {"type": "integer"}}, ["csv_path", "store_path"]),
         lambda a: loom_core.ingest_csv(
@@ -84,8 +85,10 @@ TOOLS = {
         "Exact lookup in a LOOM store: entity name + attribute name. "
         "Returns {answered, how, entity, attribute, value}; answered=false "
         "means there is no answer -- how is 'abstain'/'ambiguous' for an "
-        "unknown entity and 'unknown-attribute' (with the available attribute "
-        "list) for an attribute the store does not have. Do not guess.",
+        "unknown or duplicated entity, 'ambiguous' with multi_valued=true when "
+        "the fact holds several values, and 'unknown-attribute' (with the "
+        "available attribute list) for an attribute the store does not have. "
+        "Do not guess.",
         _schema({"store_path": _str(), "entity": _str(), "attribute": _str(),
                  "root": {"type": "integer", "description": "temporal root index (0 = ingest snapshot); omit for latest"}},
                 ["store_path", "entity", "attribute"]),
