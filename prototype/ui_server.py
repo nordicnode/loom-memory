@@ -12,7 +12,7 @@ Pages/API:
   POST /api/query           {store, entity, attribute} or {store, entity} or {store, attribute, value}
   POST /api/update          {store, entity, attribute, value}
   POST /api/delete          {store, entity, attribute}
-  POST /api/ingest-text     {store, text}          (prose paste/upload)
+  POST /api/ingest-text     {store, text, resolve_pronouns}   (prose paste/upload)
   POST /api/ingest-csv      {store, csv_text}      (triples or wikidata CSV content)
 
 All store/file paths must live under LOOM_UI_ROOT (os.pathsep list;
@@ -104,6 +104,9 @@ footer{color:var(--muted);font-size:12px;text-align:center;padding-top:6px}
       <button id="addBtn">Add facts</button>
       <button id="fileBtn" class="filebtn" type="button">Choose a file…</button>
       <input type="file" id="docFile" accept=".txt,.md,.csv,text/plain,text/csv" class="hidden">
+      <label style="display:flex;gap:8px;align-items:center;color:var(--muted);font-size:13px;margin:0">
+        <input type="checkbox" id="corefBox"> Resolve pronouns (she/he/they/it)
+      </label>
     </div>
     <div id="addMsg" class="msg"></div>
   </div>
@@ -175,7 +178,7 @@ async function addFacts() {
   try {
     const r = isCsv
       ? await api("/api/ingest-csv", {store, csv_text: text})
-      : await api("/api/ingest-text", {store, text});
+      : await api("/api/ingest-text", {store, text, resolve_pronouns: $("corefBox").checked});
     const ex = r.extract ? ` (${r.extract.matched}/${r.extract.lines} lines matched)` : "";
     setMsg(`Added ${r.facts} facts${ex}. Now ask a question above.`, true);
     loadStats();
@@ -269,7 +272,9 @@ class Handler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/delete":
                 self._json(200, loom_core.delete_fact(store, body.get("entity", ""), body.get("attribute", "")))
             elif parsed.path == "/api/ingest-text":
-                self._json(200, loom_core.ingest_text_content(body.get("text", ""), store))
+                self._json(200, loom_core.ingest_text_content(
+                    body.get("text", ""), store,
+                    resolve_pronouns=bool(body.get("resolve_pronouns"))))
             elif parsed.path == "/api/ingest-csv":
                 import tempfile
                 fd, tmp = tempfile.mkstemp(suffix=".csv", prefix="loom_ui_")
