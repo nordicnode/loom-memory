@@ -114,10 +114,16 @@ TOOLS = {
     "loom_ingest_text": (
         "Extract facts from simple prose lines (born in / works at / employed by / "
         "possessive-is / is-a patterns, or 'entity | attribute | value' lines), "
-        "then ingest them into a new store. Unmatched lines are counted, not guessed.",
-        _schema({"text_path": _str(), "store_path": _str()}, ["text_path", "store_path"]),
+        "then ingest them into a new store. Unmatched lines are counted, not guessed. "
+        "Set resolve_pronouns to attach he/she/they/it to the one subject of the "
+        "sentence before it in the same paragraph (off by default).",
+        _schema({"text_path": _str(), "store_path": _str(),
+                 "resolve_pronouns": {"type": "boolean",
+                                     "description": "resolve he/she/they/it to the prior sentence's subject"}},
+                ["text_path", "store_path"]),
         lambda a: loom_core.ingest_text(
-            check_path(a["text_path"], "text_path"), check_path(a["store_path"], "store_path")),
+            check_path(a["text_path"], "text_path"), check_path(a["store_path"], "store_path"),
+            resolve_pronouns=bool(a.get("resolve_pronouns"))),
     ),
     "loom_query": (
         "Look up a LOOM store. Give entity + attribute for \"what is X's Y\". "
