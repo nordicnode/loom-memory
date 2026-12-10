@@ -553,7 +553,7 @@ def _clean_entity(raw):
             # ("The population of Lyon..." must not yield entity "The")
             if cur: spans.append(cur)
             cur = []
-        elif t[:1].isupper() or t.lower() in {"de", "del", "van", "von", "der", "di", "da", "la", "le", "i", "y"}:
+        elif t[:1].isupper() or t.lower() in {"de", "del", "van", "von", "der", "di", "da", "la", "le", "i", "y", "and", "&"}:
             cur.append(t)
         else:
             if cur: spans.append(cur)
@@ -644,7 +644,9 @@ def _entity_candidates(raw):
     candidate, and a pronoun is never returned.
     """
     raw = str(raw).strip().strip(",")
-    if "," not in raw and not re.search(r"\s+and\s+", raw):
+    if "," not in raw:
+        # Round 12: a list needs a comma. "Barnes and Noble" and "Procter and
+        # Gamble" are names, so "and" alone never splits a subject.
         return [_clean_entity(raw)]
     parts = [p.strip() for p in re.split(r",\s*(?:and\s+)?|\s+and\s+", raw) if p.strip()]
     out = []
