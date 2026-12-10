@@ -464,10 +464,67 @@ def _decode_vocab(offsets, blob):
     return out
 
 
+class IndexLinker(object):
+    """Linker over `names.idx`: an exact name links by binary search.
+
+    A store above 20k names keeps no token or trigram table, so a mention that
+    is not an exact name abstains instead of guessing. The names are decoded
+    one at a time, so loading this linker is cheap whatever the store size
+    (round-14 review).
+    """
+
+    def __init__(self, store_dir):
+        self._dir = store_dir
+        self._names = None
+        self._fastidx = None
+
+    @property
+    def _idx(self):
+        if self._fastidx is None:
+            import fastidx
+            self._fastidx = fastidx
+        return self._fastidx
+
+    @property
+    def names(self):
+        if self._names is None:
+            self._names = self._idx.NamesView(self._dir)
+        return self._names
+
+    @property
+    def norm(self):
+        return [normalize(n) for n in self.names]
+
+    def exact_lookup(self, norm_name):
+        got = self._idx.lookup(self._dir, norm_name)
+        return [got[0]] if got else []
+
+    def token_persons(self, tok):
+        return []
+
+    def tri_persons(self, tri):
+        return []
+
+    def exact_only(self, mention):
+        return _exact_only(self, mention)
+
+    def link(self, mention):
+        lst = self.exact_lookup(normalize(mention))
+        if lst:
+            return (lst[0], "exact") if len(lst) == 1 else (None, "ambiguous")
+        return None, "abstain"
+
+
 def load_persisted_linker(store_dir, man):
     """Load PersistedLinker for a v2/v3 store; fall back to Linker2 for v1."""
     import json as _json, os as _os
     import numpy as _np
+    if man.get("index"):
+        # Round 14: a store above 20k names keeps the binary exact index
+        # (names.idx) and no token/trigram tables, which cost 22 MB of a 37 MB
+        # store at 200k names. An exact name still links; a mistyped one
+        # abstains instead of guessing from a fuzzy index that is not there.
+        return IndexLinker(store_dir)
     linker_file = man.get("linker_file", "linker.json")
     # self-heal (v10 bug): a format-2 store appended by an older merge has
     # fresh .npz linker files but a stale manifest pointing at .tsv/.json.
