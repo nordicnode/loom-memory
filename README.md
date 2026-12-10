@@ -49,6 +49,11 @@ The rest of the commands, one example each:
 ./loom test                                        # run the correctness suite
 ```
 
+Every command is in [docs/CLI.md](docs/CLI.md), including `alias`, `aliases`,
+`add-entity`, `add-attribute` and `delete`. The MCP tools (`loom_ingest_csv`,
+`loom_ingest_text`, `loom_query`, `loom_query_text`, `loom_update`,
+`loom_stats`) are in [docs/AGENT.md](docs/AGENT.md).
+
 An answer is either the exact value (`"answered": true`, `"how": "exact"`) or an
 abstention with a reason: `missing-fact`, `missing-entity`, `missing-attribute`,
 `ambiguous` or `unknown-attribute`. A missing fact never returns a neighbour's
