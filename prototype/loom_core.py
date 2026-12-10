@@ -143,19 +143,30 @@ def _load_provenance(store):
     return events
 
 
-def _latest_provenance(events, entity, attr):
-    fallback = None
+def _latest_provenance(events, entity, attr, root_index=None):
+    """Provenance of the value read for (entity, attr) at `root_index`.
+
+    Only write events visible in that root qualify (event root_index <=
+    queried root), so a query at --root 0 reports the ingest/root-0 event,
+    not a later update. root_index=None means the latest root.
+    """
+    chosen = None
+    for ev in events:
+        if ev.get("op") not in ("update", "delete", "merge"):
+            continue
+        if ev.get("entity") != entity or ev.get("attribute") != attr:
+            continue
+        ri = ev.get("root_index")
+        if root_index is not None and ri is not None and int(ri) > int(root_index):
+            continue
+        chosen = ev
+    if chosen is not None:
+        return {"ts": chosen.get("ts"), "op": chosen["op"], "source": chosen.get("source"),
+                "confidence": chosen.get("confidence"), "root_index": chosen.get("root_index")}
     for ev in reversed(events):
         if ev.get("op") == "ingest":
-            fallback = ev
-            break
-    for ev in reversed(events):
-        if ev.get("op") in ("update", "delete", "merge") and ev.get("entity") == entity and ev.get("attribute") == attr:
-            return {"ts": ev.get("ts"), "op": ev["op"], "source": ev.get("source"),
-                    "confidence": ev.get("confidence"), "root_index": ev.get("root_index")}
-    if fallback is not None:
-        return {"ts": fallback.get("ts"), "op": "ingest", "source": fallback.get("source"),
-                "confidence": fallback.get("confidence"), "root_index": 0}
+            return {"ts": ev.get("ts"), "op": "ingest", "source": ev.get("source"),
+                    "confidence": ev.get("confidence"), "root_index": 0}
     return None
 
 
@@ -255,36 +266,51 @@ def do_lookup(man, lat, ent_idx, attr, root_id=None):
 
 
 def _persons_from_csv(csv_path):
+    """-> (people, attrs, skipped_rows). Every CSV row that produces no fact
+    (blank entity/attribute/value) is counted in skipped_rows, not stored as
+    an empty-entity fact."""
     rows = list(csv.DictReader(open(csv_path, encoding="utf-8-sig")))
     if not rows:
         raise ValueError(f"{csv_path}: no data rows")
     fields = set(rows[0].keys())
     people = {}
+    skipped = 0
     if "personLabel" in fields:
         for r in rows:
-            pid = (r.get("person") or r["personLabel"]).rsplit("/", 1)[-1]
-            e = people.setdefault(pid, {"name": r["personLabel"], "birthplace": set(), "employer": set(), "dob": set()})
-            if r.get("birthPlaceLabel"): e["birthplace"].add(r["birthPlaceLabel"])
-            if r.get("employerLabel"): e["employer"].add(r["employerLabel"])
-            d = r.get("dob") or ""
+            label = str(r.get("personLabel") or "").strip()
+            if not label:
+                skipped += 1
+                continue
+            pid = (r.get("person") or label).rsplit("/", 1)[-1]
+            e = people.setdefault(pid, {"name": label, "birthplace": set(), "employer": set(), "dob": set()})
+            if r.get("birthPlaceLabel"): e["birthplace"].add(str(r["birthPlaceLabel"]).strip())
+            if r.get("employerLabel"): e["employer"].add(str(r["employerLabel"]).strip())
+            d = (r.get("dob") or "").strip()
             if d[:1].isdigit() or d[:1] == "-":
-                e["dob"].add(_parse_year(d, r["personLabel"]))
+                e["dob"].add(_parse_year(d, label))
         attrs = ["birthplace", "employer", "dob"]
     elif {"entity", "attribute", "value"} <= fields:
         for r in rows:
-            pid = r.get("entity_id") or r["entity"]
-            e = people.setdefault(pid, {"name": r["entity"]})
-            e.setdefault(r["attribute"], set()).add(r["value"])
-        attrs = sorted({r["attribute"] for r in rows})
+            nm = str(r.get("entity") or "").strip()
+            a = str(r.get("attribute") or "").strip()
+            v = str(r.get("value") or "").strip()
+            if not nm or not a or not v:
+                skipped += 1
+                continue
+            pid = r.get("entity_id") or nm
+            e = people.setdefault(pid, {"name": nm})
+            e.setdefault(a, set()).add(v)
+        attrs = sorted({str(r["attribute"]).strip() for r in rows if str(r.get("attribute") or "").strip()})
     else:
         raise ValueError(f"{csv_path}: unrecognised format; expected wikidata_people columns "
                          f"(person,personLabel,...) or generic (entity,attribute,value); got {sorted(fields)}")
-    return people, attrs
+    return people, attrs, skipped
 
 
 def ingest_csv(csv_path, store, max_persons=None):
-    people, attrs = _persons_from_csv(csv_path)
-    return _build_store(people, attrs, store, max_persons, source_csv=os.path.abspath(csv_path))
+    people, attrs, skipped = _persons_from_csv(csv_path)
+    return _build_store(people, attrs, store, max_persons, source_csv=os.path.abspath(csv_path),
+                        skipped_rows=skipped)
 
 
 def ingest_people(people, attrs, store):
@@ -293,16 +319,18 @@ def ingest_people(people, attrs, store):
     return _build_store(people, list(attrs), store, None, source_csv=None)
 
 
-def _build_store(people, attrs, store, max_persons=None, source_csv=None):
+def _build_store(people, attrs, store, max_persons=None, source_csv=None, skipped_rows=0):
     # Ingest hygiene (v11): canonical lowercase attributes (case variants
     # merge their value sets), stripped names, empty entity/value rows
-    # skipped and counted rather than stored as facts.
+    # skipped and counted rather than stored as facts. `skipped_rows` carries
+    # in rows the CSV reader already rejected, so the count covers every row
+    # that produced no fact.
     canon_attrs = []
     for a in attrs:
         la = str(a).strip().lower()
         if la and la not in canon_attrs:
             canon_attrs.append(la)
-    skipped_rows = 0
+    skipped_rows = int(skipped_rows)
     clean_people = []
     for e in people.values():
         name = str(e.get("name", "")).strip()
@@ -336,16 +364,25 @@ def _build_store(people, attrs, store, max_persons=None, source_csv=None):
     ent_bits = max(1, math.ceil(math.log2(max(2, len(persons)))))
     attr_bits = max(1, math.ceil(math.log2(max(2, len(attrs)))))
     depth = attr_bits + ent_bits
-    keys, vals, ambiguous = [], [], 0
+    # A fact is ambiguous when it holds several values, or when its entity
+    # name is shared with another entity (a query for that name abstains as
+    # ambiguous). Both cases are recorded so stats matches what queries do.
+    name_counts = defaultdict(int)
+    for e in persons:
+        name_counts[normalize(e["name"])] += 1
+    keys, vals = [], []
     ambiguous_keys = []
     for idx, e in enumerate(persons):
+        shared_name = name_counts[normalize(e["name"])] > 1
         for ai, a in enumerate(attrs):
             vs = sorted(e.get(a, []), key=lambda x: str(x))
             if not vs: continue
-            if len(vs) > 1:
-                ambiguous += 1; ambiguous_keys.append((ai << ent_bits) | idx)
-            keys.append((ai << ent_bits) | idx)
+            key = (ai << ent_bits) | idx
+            if len(vs) > 1 or shared_name:
+                ambiguous_keys.append(key)
+            keys.append(key)
             vals.append((_parse_year(vs[0], e["name"]) + DOB_OFFSET) if a == "dob" else vmap[a][vs[0]])
+    ambiguous = len(ambiguous_keys)
     if not keys:
         raise ValueError("no facts extracted from input")
     keys = np.array(keys, dtype=np.uint64); vals = np.array(vals, dtype=np.int32)
@@ -381,18 +418,26 @@ def _build_store(people, attrs, store, max_persons=None, source_csv=None):
 
 
 TEXT_PATTERNS = [
-    (r"(?P<e>.+?) was founded in (?P<v>\d{4})", "founded"),
-    (r"(?P<e>.+?) is headquartered in (?P<v>[^.]+?)\.", "headquarters"),
-    (r"(?P<e>.+?)'s headquarters (?:is|are) in (?P<v>[^.]+?)\.", "headquarters"),
-    (r"(?P<e>.+?) has a population of (?P<v>[\d,]+)", "population"),
-    (r"(?:The )?population of (?P<e>.+?) is (?P<v>[\d,]+)", "population"),
-    (r"The capital of (?P<e>.+?) is (?P<v>[A-Z][^.]+?)\.", "capital"),
-    (r"(?P<e>.+?), (?:the )?CEO of (?P<v>[^.,]+?)(?:,|\.)", "employer"),
-    (r"(?P<e>.+?) was born in (?P<v>[^.]+?)\.", "birthplace"),
-    (r"(?P<e>.+?) works at (?P<v>[^.]+?)\.", "employer"),
-    (r"(?P<e>.+?) is employed by (?P<v>[^.]+?)\.", "employer"),
-    (r"(?P<e>.+?)'s (?P<a>birthplace|employer|occupation|capital|population) is (?P<v>[^.]+?)\.", None),
-    (r"(?P<e>.+?) is a (?P<v>[^.]+?)\.", "occupation"),
+    # --- companies / organisations / places ---
+    (r"(?P<e>.+?) (?:was |is )?founded in (?P<v>\d{4})$", "founded"),
+    (r"(?P<e>.+?) (?:is|was) headquartered in (?P<v>[^.]+)$", "headquarters"),
+    (r"(?P<e>.+?)'s headquarters (?:is|are) in (?P<v>[^.]+)$", "headquarters"),
+    (r"(?P<e>.+?) has a population of (?P<v>[\d,]+)$", "population"),
+    (r"(?:The )?population of (?P<e>.+?) is (?P<v>[\d,]+)$", "population"),
+    (r"The capital of (?P<e>.+?) is (?P<v>[A-Z][^.]+)$", "capital"),
+    (r"(?P<e>.+?), (?:the )?CEO of (?P<v>[^.,]+)$", "employer"),
+    # --- people ---
+    (r"(?P<e>.+?) (?:was |is )?born in (?P<v>[^.]+)$", "birthplace"),
+    (r"(?P<e>.+?) (?:died|dies|passed away) in (?P<v>[^.]+)$", "deathplace"),
+    (r"(?P<e>.+?) (?:worked|works|work|working) (?:for|at) (?P<v>[^.]+)$", "employer"),
+    (r"(?P<e>.+?) (?:is |was )?(?:employed by|employed at) (?P<v>[^.]+)$", "employer"),
+    (r"(?P<e>.+?) (?:was |is )?designed by (?P<v>[^.]+)$", "designer"),
+    (r"(?P<e>.+?) (?:was |is )?written by (?P<v>[^.]+)$", "author"),
+    (r"(?P<e>.+?) (?:is|was) located in (?P<v>[^.]+)$", "location"),
+    (r"(?P<e>.+?)'s (?P<a>birthplace|employer|occupation|capital|population|country|designer) is (?P<v>[^.]+)$", None),
+    # --- generic: "X is in Y" (country) and guarded "X is a Y" (occupation) ---
+    (r"(?P<e>.+?) is in (?P<v>[^.]+)$", "country"),
+    (r"(?P<e>.+?) is an? (?P<v>[^.]+)$", "occupation"),
 ]
 
 _HONORIFICS = {"dr", "mr", "mrs", "ms", "prof", "professor", "sir", "dame", "rev"}
@@ -430,42 +475,90 @@ def _clean_value(v):
     return v.strip().rstrip(",").strip()
 
 
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
+MAX_REPORTED_UNMATCHED = 50
+
+
+def _match_sentence(sentence):
+    """-> (entity, attribute, value) for one sentence, or None.
+
+    A trailing period is optional (pasted notes often omit it)."""
+    s = sentence.strip().rstrip(".")
+    if not s:
+        return None
+    for pat, attr in TEXT_PATTERNS:
+        m = re.match(pat, s)
+        if not m:
+            continue
+        a = attr or m.group("a")
+        v = _clean_value(m.group("v"))
+        ent = _clean_entity(m.group("e"))
+        if not ent or not v or ent.lower() in {"the", "a", "an"}:
+            continue
+        if a in ("birthplace", "deathplace") and re.fullmatch(r"-?\d{3,5}", v):
+            # "was born in 1867" is a birth year, not a place
+            a = "dob" if a == "birthplace" else "dod"
+        if a in ("dob", "dod") and not re.fullmatch(r"-?\d{1,5}", v):
+            continue
+        if a == "occupation":
+            # guard the loose is-a pattern: occupation values are short
+            # common-noun phrases ("teacher"), not proper descriptions
+            # ("famous landmark in Paris")
+            vtoks = v.split()
+            if len(vtoks) > 4 or any(t[:1].isupper() and not t.isupper() for t in vtoks[1:]):
+                continue
+        return ent, a, v
+    return None
+
+
 def extract_text_facts(text):
+    """Pattern-based prose extraction. Returns (rows, stats).
+
+    stats reports the honest accounting (lines / matched / unmatched) plus
+    `unmatched_lines`: the line number and text of every line that produced
+    no fact, so a user can fix that line instead of guessing why it vanished.
+    An `entity | attribute | value` line is taken as a literal triple.
+    """
     rows, matched = [], 0
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    for ln in lines:
+    lines = []
+    for lineno, raw in enumerate(text.splitlines(), start=1):
+        ln = raw.strip()
+        if ln:
+            lines.append((lineno, ln))
+    unmatched_lines = []
+    for lineno, ln in lines:
         if " | " in ln:
             parts = [x.strip() for x in ln.split(" | ")]
-            if len(parts) == 3:
-                rows.append({"entity": parts[0], "attribute": parts[1], "value": parts[2]}); matched += 1; continue
+            if len(parts) == 3 and all(parts):
+                rows.append({"entity": parts[0], "attribute": parts[1], "value": parts[2]})
+                matched += 1
+                continue
+            unmatched_lines.append({"line": lineno, "text": ln})
+            continue
         hit = False
-        for pat, attr in TEXT_PATTERNS:
-            m = re.match(pat, ln)
-            if m:
-                a = attr or m.group("a")
-                v = _clean_value(m.group("v"))
-                ent = _clean_entity(m.group("e"))
-                if not ent or ent.lower() in {"the", "a", "an"}:
-                    continue
-                if a == "birthplace" and re.fullmatch(r"\d{4}", v):
-                    a = "dob"  # "was born in 1867" is a birth year, not a place
-                if a == "occupation" and "is a (?P<v>" in pat:
-                    # guard the loose is-a pattern: occupation values are
-                    # short common-noun phrases ("teacher"), not proper
-                    # descriptions ("famous landmark in Paris")
-                    vtoks = v.split()
-                    if len(vtoks) > 4 or any(t[:1].isupper() and not t.isupper() for t in vtoks[1:]):
-                        continue
+        for sentence in _SENTENCE_SPLIT.split(ln):
+            got = _match_sentence(sentence)
+            if got:
+                ent, a, v = got
                 rows.append({"entity": ent, "attribute": a, "value": v})
-                hit = True; break
-        matched += int(hit)
-    return rows, {"lines": len(lines), "matched": matched, "unmatched": len(lines) - matched, "facts": len(rows)}
+                hit = True
+        if hit:
+            matched += 1
+        else:
+            unmatched_lines.append({"line": lineno, "text": ln})
+    shown = unmatched_lines[:MAX_REPORTED_UNMATCHED]
+    stats = {"lines": len(lines), "matched": matched, "unmatched": len(lines) - matched,
+             "facts": len(rows), "unmatched_lines": shown}
+    if len(unmatched_lines) > len(shown):
+        stats["unmatched_lines_truncated"] = True
+    return rows, stats
 
 
 def ingest_text_content(text, store):
     rows, stats = extract_text_facts(text)
     if not rows:
-        raise ValueError(f"{text_path}: no facts matched the built-in patterns (stats={stats}); "
+        raise ValueError("no facts matched the built-in patterns "
+                         f"(lines={stats['lines']}, unmatched={stats['unmatched']}); "
                          "use CSV triples ingest for arbitrary facts")
     triples = os.path.join(store + "_extracted.csv")
     parent = os.path.dirname(os.path.abspath(triples))
@@ -488,7 +581,13 @@ NEGATION_PHRASES = ["no longer", "never worked", "never employed", "does not wor
 def query_entity(store, entity, attr, root_index=None):
     entry = _cached_entry(store)
     man, lat, linker = entry["man"], entry["lat"], entry["linker"]
-    attr = _canonical_attr(man, attr)
+    try:
+        attr = _canonical_attr(man, attr)
+    except ValueError:
+        # an attribute the store does not have is "no answer", not an error:
+        # return the same abstention shape a missing fact uses.
+        return {"answered": False, "how": "unknown-attribute", "entity": entity,
+                "attribute": attr, "available": list(man["attrs"])}
     ent, how = linker.exact_only(entity)  # typed path: NEVER fuzzy (v10 review)
     if ent is None:
         return {"answered": False, "how": how, "entity": entity, "attribute": attr}
@@ -502,7 +601,7 @@ def query_entity(store, entity, attr, root_index=None):
     if key in entry["ambiguous"]:
         out["multi_valued"] = True
         out["warning"] = "multiple values stored for this fact; returning the first (sorted)"
-    prov = _latest_provenance(entry["provenance"], linker.names[ent], attr)
+    prov = _latest_provenance(entry["provenance"], linker.names[ent], attr, root_index)
     if prov: out["provenance"] = prov
     return out
 
@@ -581,7 +680,7 @@ def query_text(store, question, root_index=None):
             if how == "fuzzy":
                 out["warning"] = "fuzzy entity match — verify the entity is correct before trusting this value"
                 out["fuzzy_link"] = True
-            prov = _latest_provenance(entry["provenance"], linker.names[ent], attr)
+            prov = _latest_provenance(entry["provenance"], linker.names[ent], attr, root_index)
             if prov: out["provenance"] = prov
             return out
     out = {"answered": True, "how": how, "entity": linker.names[ent],
@@ -589,7 +688,7 @@ def query_text(store, question, root_index=None):
     if how == "fuzzy":
         out["warning"] = "fuzzy entity match — verify the entity is correct before trusting this value"
         out["fuzzy_link"] = True
-    prov = _latest_provenance(entry["provenance"], linker.names[ent], attr)
+    prov = _latest_provenance(entry["provenance"], linker.names[ent], attr, root_index)
     if prov: out["provenance"] = prov
     if key in entry["ambiguous"]:
         out["multi_valued"] = True
@@ -961,7 +1060,9 @@ def store_stats(store):
             "lattice_bytes": lat.storage_bytes(),
             "store_bytes_total": total_b,
             "total_bytes_per_fact": round(total_b / max(1, int(man["n_facts"])), 2),
-            "ambiguous_facts": man["ambiguous_facts"],
+            "ambiguous_facts": (len(entry["ambiguous"])
+                                if os.path.exists(os.path.join(store, "ambiguous.npy"))
+                                else man.get("ambiguous_facts", 0)),
             "roots": len(man.get("roots", [])), "skipped_rows": man.get("skipped_rows", 0),
             "source_csv": man.get("source_csv")}
 
