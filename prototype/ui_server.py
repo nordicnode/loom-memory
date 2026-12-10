@@ -187,7 +187,7 @@ async function loadStats() {
 
 async function listStores() {
   try {
-    const r = await api("/api/stores?root=" + encodeURIComponent("/tmp/opencode"));
+    const r = await api("/api/stores");
     $("storeChips").innerHTML = r.stores.map(s =>
       `<span class="store-chip${s.path===currentStore?' active':''}" data-p="${s.path}">${s.path.split('/').pop()} · ${s.facts} facts</span>`).join("")
       || '<span style="color:var(--muted);font-size:13px">no stores yet — ingest one below</span>';
@@ -318,7 +318,8 @@ class Handler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/stats":
                 self._json(200, loom_core.store_stats(check_path(qs["store"][0])))
             elif parsed.path == "/api/stores":
-                root = qs.get("root", ["/tmp/opencode"])[0]
+                import tempfile as _tf2
+                root = qs.get("root", [_tf2.gettempdir()])[0]
                 self._json(200, loom_core.list_stores(check_path(root)))
             else:
                 self._json(404, {"error": f"not found: {parsed.path}"})

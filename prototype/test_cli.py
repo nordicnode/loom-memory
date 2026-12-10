@@ -50,4 +50,13 @@ rc, out = run("ingest-text", "--text", doc, "--store", os.path.join(tmp, "docsto
 check("ingest-text extracts + reports unmatched", rc == 0 and out.get("extract", {}).get("facts") == 2 and out.get("extract", {}).get("unmatched") == 1)
 rc, out = run("query-text", "--store", os.path.join(tmp, "docstore"), "--question", "Where was Marie Curie born?")
 check("docstore query-text answers", out.get("value") == "Warsaw")
+# ingest-text regressions (v9 external review): "The population of Lyon..."
+# must yield entity Lyon (not "The"); landmark is-a sentences stay unmatched
+doc2 = os.path.join(tmp, "doc2.txt")
+with open(doc2, "w") as f:
+    f.write("The population of Lyon is 520,000.\nThe Eiffel Tower is a famous landmark in Paris.\n")
+rc, out = run("ingest-text", "--text", doc2, "--store", os.path.join(tmp, "docstore2"))
+check("ingest-text Lyon population clean", rc == 0 and out.get("extract", {}).get("matched") == 1)
+row = list(csv.DictReader(open(os.path.join(tmp, "docstore2_extracted.csv"))))
+check("entity is Lyon not The", row and row[0]["entity"] == "Lyon" and row[0]["value"] == "520,000")
 print("ALL CLI TESTS PASSED")

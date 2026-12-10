@@ -2,7 +2,7 @@
 Plain asserts; exits nonzero on first failure. Covers binary/radix/MPHF
 equivalence, sparse key spaces, permuted bit orderings, persistent
 multi-update versioning, and tombstone deletion across old roots."""
-import sys
+import os, sys
 import numpy as np
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 from loom import Lattice, RadixLattice, BucketPerfectHash
@@ -99,8 +99,10 @@ check("pure-segment update: sibling intact", plat2.get_at_root(proot, 6) == 0)
 check("pure-segment update: old root intact", plat2.get_at_root(plat2.root, 5) == 0)
 
 # persistence: save/load round-trip + post-load persistent update
-lat.save("/tmp/opencode/loom_suite.npz")
-ld = Lattice.load("/tmp/opencode/loom_suite.npz")
+import tempfile as _tf
+_suite_path = os.path.join(_tf.mkdtemp(prefix="loom_suite_"), "loom_suite.npz")
+lat.save(_suite_path)
+ld = Lattice.load(_suite_path)
 check("persistence round-trip exact", bool((ld.get_batch(keys) == lat.get_batch(keys)).all()))
 r_new = ld.update(ld.root, int(keys[0]), 31337)
 ld.freeze()

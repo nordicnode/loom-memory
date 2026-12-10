@@ -224,6 +224,8 @@ TEXT_PATTERNS = [
     (r"(?P<e>.+?) is headquartered in (?P<v>[^.]+?)\.", "headquarters"),
     (r"(?P<e>.+?)'s headquarters (?:is|are) in (?P<v>[^.]+?)\.", "headquarters"),
     (r"(?P<e>.+?) has a population of (?P<v>[\d,]+)", "population"),
+    (r"(?:The )?population of (?P<e>.+?) is (?P<v>[\d,]+)", "population"),
+    (r"The capital of (?P<e>.+?) is (?P<v>[A-Z][^.]+?)\.", "capital"),
     (r"(?P<e>.+?), (?:the )?CEO of (?P<v>[^.,]+?)(?:,|\.)", "employer"),
     (r"(?P<e>.+?) was born in (?P<v>[^.]+?)\.", "birthplace"),
     (r"(?P<e>.+?) works at (?P<v>[^.]+?)\.", "employer"),
@@ -240,7 +242,12 @@ def _clean_entity(raw):
     toks = [t.strip(",") for t in raw.strip().split()]
     spans, cur = [], []
     for t in toks:
-        if t[:1].isupper() or t.lower() in {"de", "del", "van", "von", "der", "di", "da", "la", "le", "i", "y"}:
+        if t.lower() in {"the", "a", "an"}:
+            # sentence-initial article is never part of the entity span
+            # ("The population of Lyon..." must not yield entity "The")
+            if cur: spans.append(cur)
+            cur = []
+        elif t[:1].isupper() or t.lower() in {"de", "del", "van", "von", "der", "di", "da", "la", "le", "i", "y"}:
             cur.append(t)
         else:
             if cur: spans.append(cur)
@@ -276,9 +283,19 @@ def extract_text_facts(text):
             if m:
                 a = attr or m.group("a")
                 v = _clean_value(m.group("v"))
+                ent = _clean_entity(m.group("e"))
+                if not ent or ent.lower() in {"the", "a", "an"}:
+                    continue
                 if a == "birthplace" and re.fullmatch(r"\d{4}", v):
                     a = "dob"  # "was born in 1867" is a birth year, not a place
-                rows.append({"entity": _clean_entity(m.group("e")), "attribute": a, "value": v})
+                if a == "occupation" and "is a (?P<v>" in pat:
+                    # guard the loose is-a pattern: occupation values are
+                    # short common-noun phrases ("teacher"), not proper
+                    # descriptions ("famous landmark in Paris")
+                    vtoks = v.split()
+                    if len(vtoks) > 4 or any(t[:1].isupper() and not t.isupper() for t in vtoks[1:]):
+                        continue
+                rows.append({"entity": ent, "attribute": a, "value": v})
                 hit = True; break
         matched += int(hit)
     return rows, {"lines": len(lines), "matched": matched, "unmatched": len(lines) - matched, "facts": len(rows)}

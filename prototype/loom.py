@@ -203,6 +203,8 @@ class Lattice:
     # ---------- freeze to arrays ----------
     def save(self, path):
         import os
+        parent = os.path.dirname(os.path.abspath(path))
+        os.makedirs(parent, exist_ok=True)
         tmp = path + ".tmp.npz"
         with open(tmp, "wb") as fh:
             self._savez(fh)

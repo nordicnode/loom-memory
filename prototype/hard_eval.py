@@ -23,6 +23,7 @@ from bench import HashEmbedder
 rng = random.Random(99)
 STORE = "/tmp/opencode/hard_imdb_store"
 DB = "/tmp/opencode/hard_imdb.sqlite"
+os.makedirs("/tmp/opencode", exist_ok=True)
 
 # ---------- load IMDb names ----------
 people = {}   # nconst -> {name, birthYear:{}, deathYear:{}, primaryProfession:{}}
