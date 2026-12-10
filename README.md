@@ -64,6 +64,7 @@ Prose ingest writes one attribute name for each relation. Keep new patterns in t
 | `X was born in 1815` | `dob` (X) | year |
 | `X was born on 10 December 1815` | `dob` (X) plus `birthdate` (X) | year, and the date as written |
 | `X was born in Paris` | `birthplace` (X) | place |
+| `X was born in Paris in 1815` / `died in Paris in 1852` | `birthplace`/`deathplace` (X) plus `dob`/`dod` (X) | place, and year |
 | `X died in 1852` / `died on 7 June 1954` | `dod` (X) | year or date as written |
 | `X works at Y` / `worked for Y` / `employed by Y` | `employer` (X) | Y |
 | `X is in Y` / `is located in` / `are situated in` | `country` (X) when Y is a known country, else `located_in` (X) | Y |
