@@ -777,7 +777,7 @@ def query_text(store, question, root_index=None):
                 out = {"answered": True, "how": "summary", "link_how": how, "entity": linker.names[ent],
                        "facts": facts, "question": question}
                 if how == "fuzzy":
-                    out["warning"] = "fuzzy entity match \u2014 verify the entity is correct before trusting this summary"
+                    out["warning"] = "fuzzy entity match — verify the entity is correct before trusting this summary"
                     out["fuzzy_link"] = True
                 return out
         return {"answered": False, "how": "unknown-attribute", "question": question}
@@ -803,7 +803,7 @@ def query_text(store, question, root_index=None):
             out = {"answered": True, "how": "verify", "link_how": how, "verified": verified,
                    "entity": linker.names[ent], "attribute": attr, "value": v, "question": question}
             if how == "fuzzy":
-                out["warning"] = "fuzzy entity match \u2014 verify the entity is correct before trusting this value"
+                out["warning"] = "fuzzy entity match — verify the entity is correct before trusting this value"
                 out["fuzzy_link"] = True
             prov = _latest_provenance(entry["provenance"], linker.names[ent], attr, root_index)
             if prov: out["provenance"] = prov
@@ -811,7 +811,7 @@ def query_text(store, question, root_index=None):
     out = {"answered": True, "how": how, "entity": linker.names[ent],
            "attribute": attr, "value": v, "question": question}
     if how == "fuzzy":
-        out["warning"] = "fuzzy entity match \u2014 verify the entity is correct before trusting this value"
+        out["warning"] = "fuzzy entity match — verify the entity is correct before trusting this value"
         out["fuzzy_link"] = True
     prov = _latest_provenance(entry["provenance"], linker.names[ent], attr, root_index)
     if prov: out["provenance"] = prov
