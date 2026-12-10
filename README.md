@@ -36,7 +36,7 @@ make test                                # correctness suites (library + CLI + M
 Bring your own facts — a CSV of triples, or simple prose:
 
 ```bash
-./loom ingest --csv myfacts.csv --store ./mystore            # entity,attribute,value
+./loom ingest --csv myfacts.csv --store ./mystore            # entity,attribute,value (header optional)
 ./loom ingest-text --text notes.txt --store ./docstore       # "X was born in Y." style lines
 ./loom query --store ./mystore --entity "Ada Lovelace" --attr employer
 ./loom update --store ./mystore --entity "Lyon" --attr population --value 535000
@@ -107,7 +107,7 @@ Measured on this repo’s benchmarks (details + caveats in [`results/RESULTS.md`
 | Updates | ~depth new nodes per changed fact; every old version stays queryable |
 | Total store size (incl. names + linker) | ~89 B/fact at 290k facts (200k people, binary linker); lattice alone is 6.9 B/fact — `loom stats` reports both |
 
-Honest limits: a plain hash map is still faster for single CPU point lookups (LOOM wins on size, batching, and versioning); GPU timings exclude data transfer and the LLM; the embedding baseline in our tests is a weak hashed-token encoder, not a production model. LOOM complements semantic/vector search — it replaces the *exact-fact* layer, it doesn’t do fuzzy document discovery. CLI invocations cost ~0.2 s of process startup regardless of lookup speed (nanoseconds are the in-process lattice walk, not shells). Sparse stores are exact: missing facts return `missing-fact` abstentions, never a neighbour’s value. Small or very sparse stores carry higher per-fact overhead (~18–20 B/fact on toy stores vs 3.3 B/fact at 10M facts) — lattice structure dominates until scale.
+Honest limits: a plain hash map is still faster for single CPU point lookups (LOOM wins on size, batching, and versioning); GPU timings exclude data transfer and the LLM; the embedding baseline in our tests is a weak hashed-token encoder, not a production model. LOOM complements semantic/vector search — it replaces the *exact-fact* layer, it doesn’t do fuzzy document discovery. CLI invocations cost ~0.2 s of process startup regardless of lookup speed (nanoseconds are the in-process lattice walk, not shells). Sparse stores are exact: missing facts return `missing-fact` abstentions, never a neighbour’s value. A fact that holds several values abstains with `how="ambiguous"` and `multi_valued: true` — one of them is never presented as the exact answer, because the store cannot know which is right. Prose `"X is in Y"` is stored as `country` only when Y is a known country name; any other object goes to the neutral `located_in` attribute, so `"The tower is in Paris"` never becomes `country=Paris`. Small or very sparse stores carry higher per-fact overhead (~18–20 B/fact on toy stores vs 3.3 B/fact at 10M facts) — lattice structure dominates until scale.
 
 ## How it works
 
