@@ -133,10 +133,13 @@ neither, is a clean error.
 The check is one batched walk over the attribute column, so its cost follows the
 number of entities, not a search through every value:
 
-| Store | Reverse lookup, in process |
-|---|---|
-| 10 entities | 0.0001 s |
-| 5,000 entities | 0.05 s |
+| Store | Warm call, in process | One CLI call (process start included) |
+|---|---|---|
+| 10 entities | 0.1 ms | 0.39 s |
+| 5,000 entities | 0.9 ms | 0.36 s |
+
+The first call in a fresh process also loads the store: about 0.05 s at 5,000
+entities. A CLI call is mostly Python start-up, not the lookup.
 
 `query-text` reads the same question in prose. Each of these returns the
 `entities` list with `how: "reverse"`:
