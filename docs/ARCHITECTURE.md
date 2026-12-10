@@ -86,6 +86,38 @@ the store: lattice, names, linker, ambiguous list and provenance log, divided by
 the fact count. Names and the linker dominate at small scale, so a toy store can
 show 6 and 300 at the same time without contradiction.
 
+## Compaction
+
+An update is persistent: it adds a root and keeps the old one readable. Nothing
+used to remove a root, so a store that is written to often grew with its
+history. `loom compact` fixes that.
+
+It rebuilds the store beside the old one. It reads the newest state, steps back
+through the write log to the oldest version it will keep, builds that state as
+the new store, replays the writes of each kept version (one root each), then
+swaps the new directory in. The alias file, and the provenance events of the
+kept roots, are carried over; the older events are dropped with their roots.
+
+Measured on a two-fact store with 200 single updates (201 roots), on this
+machine:
+
+| | Before | After |
+|---|---|---|
+| roots | 201 | 1 |
+| bytes in the store | 57,453 | 6,586 |
+| lattice bytes | 4,104 | 29 |
+
+The answer stayed the same (`Lyon.population = 299`), and a second run reported
+`dropped_roots: 0` with the same size. `--keep-roots N` keeps the last N
+versions, so the recent history stays readable: a store with 21 roots compacted
+with `--keep-roots 5` keeps five roots and `--root 0..4` answers the last five
+states.
+
+The cost is one rebuild of the kept state plus one update per kept root, so
+compaction is cheap when each root holds few writes. A store whose kept state
+holds no facts cannot be rebuilt: the command refuses with a clean error and
+leaves the store as it was.
+
 ## Engine choices
 
 - **Python** (`prototype/`) is the reference implementation and the default
