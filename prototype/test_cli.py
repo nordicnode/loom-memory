@@ -12,9 +12,9 @@ def run(*args):
     r = subprocess.run(CLI + list(args), capture_output=True, text=True, timeout=300)
     return r.returncode, json.loads(r.stdout) if r.stdout.strip() else {}
 
-def check(name, cond):
-    print(("PASS" if cond else "FAIL"), name)
-    assert cond, name
+def check(name, cond, detail=None):
+    print(("PASS" if cond else "FAIL"), name, "" if cond or detail is None else f":: {detail}")
+    assert cond, f"{name} :: {detail}" if detail is not None else name
 
 tmp = tempfile.mkdtemp(prefix="loom_cli_test_")
 csv_path = os.path.join(tmp, "g.csv")
@@ -38,7 +38,8 @@ check("update persists across processes", out.get("value") == "530000")
 rc, out = run("query", "--store", store, "--entity", "Nobody", "--attr", "capital")
 check("unknown entity abstains exit0", rc == 0 and out.get("answered") is False)
 rc, out = run("query", "--store", store, "--entity", "Lyon", "--attr", "bogus")
-check("unknown attr exits 2 with error json", rc == 2 and "error" in out)
+check("unknown attr abstains as unknown-attribute (not an error)",
+      rc == 0 and out.get("answered") is False and out.get("how") == "unknown-attribute")
 rc, out = run("stats", "--store", os.path.join(tmp, "missing"))
 check("missing store exits 2", rc == 2 and "error" in out)
 # BOM csv accepted
@@ -137,4 +138,95 @@ bad_csv = os.path.join(tmp, "bad.csv")
 open(bad_csv, "w").write("entity,attribute,value\nBob,dob,abc\n")
 rc, out = run("ingest", "--csv", bad_csv, "--store", os.path.join(tmp, "badstore"))
 check("non-numeric dob -> clean error", rc == 2 and "invalid dob" in out.get("error", ""))
+# --- regression round 1 (external review) ---------------------------------
+# R1: an attribute the store does not have is "no answer", not an error.
+# It must use the same shape as a missing fact, name the attribute, and keep
+# the available list inside the answer.
+rc, out = run("query", "--store", store, "--entity", "Lyon", "--attr", "shoe_size")
+check("R1 unknown attribute abstains with rc 0", rc == 0 and out.get("answered") is False, out)
+check("R1 unknown attribute names itself", out.get("how") == "unknown-attribute"
+      and out.get("attribute") == "shoe_size", out)
+check("R1 unknown attribute lists available attributes",
+      "population" in out.get("available", []) and "error" not in out, out)
+rc, missing = run("query", "--store", store, "--entity", "Nobody", "--attr", "population")
+check("R1 unknown attribute and missing fact share one shape",
+      missing.get("answered") is False and {"answered", "how", "attribute"} <= set(out), missing)
+
+# R2: stats reports the ambiguous facts that queries actually abstain on
+# (two entities whose names differ only in case).
+amb_csv = os.path.join(tmp, "amb.csv")
+with open(amb_csv, "w", newline="") as f:
+    w = csv.writer(f); w.writerows([["entity", "attribute", "value"],
+                                    ["Foo", "bar", "1"], ["foo", "BAR", "2"]])
+amb_store = os.path.join(tmp, "ambstore")
+rc, out = run("ingest", "--csv", amb_csv, "--store", amb_store)
+check("R2 ingest counts the ambiguous facts", out.get("ambiguous_facts") == 2, out)
+rc, out = run("query", "--store", amb_store, "--entity", "Foo", "--attr", "bar")
+check("R2 case-variant entities abstain as ambiguous", out.get("how") == "ambiguous", out)
+rc, out = run("stats", "--store", amb_store)
+check("R2 stats ambiguous_facts matches queries", out.get("ambiguous_facts", 0) >= 1, out)
+
+# R3: provenance reports the root that was read, not the newest root.
+prov_csv = os.path.join(tmp, "prov.csv")
+with open(prov_csv, "w", newline="") as f:
+    w = csv.writer(f); w.writerows([["entity", "attribute", "value"],
+                                    ["nordicnode", "os", "CachyOS"],
+                                    ["nordicnode", "editor", "VS Code"]])
+prov_store = os.path.join(tmp, "provstore")
+run("ingest", "--csv", prov_csv, "--store", prov_store)
+run("update", "--store", prov_store, "--entity", "nordicnode", "--attr", "os", "--value", "Arch")
+rc, out = run("query", "--store", prov_store, "--entity", "nordicnode", "--attr", "os", "--root", "0")
+check("R3 root 0 value + provenance root_index 0",
+      out.get("value") == "CachyOS" and (out.get("provenance") or {}).get("root_index") == 0, out)
+rc, out = run("query", "--store", prov_store, "--entity", "nordicnode", "--attr", "os")
+check("R3 latest value reports the update root",
+      out.get("value") == "Arch" and (out.get("provenance") or {}).get("root_index") == 1, out)
+
+# R4: ordinary pasted prose extracts, and unmatched lines are named.
+prose = os.path.join(tmp, "notes.txt")
+with open(prose, "w") as f:
+    f.write("Ada Lovelace was born in 1815.\n"
+            "Ada Lovelace worked for Charles Babbage.\n"
+            "Charles Babbage was born in 1791.\n"
+            "The Analytical Engine was designed by Charles Babbage.\n"
+            "Ada Lovelace died in 1852.\n"
+            "Alan Turing worked at Bletchley Park.\n"
+            "Bletchley Park is in England.\n")
+pstore = os.path.join(tmp, "prosestore")
+rc, out = run("ingest-text", "--text", prose, "--store", pstore)
+check("R4 prose matches all seven sentences", rc == 0 and out.get("extract", {}).get("matched") == 7, out)
+for ent, attr, val in [("Ada Lovelace", "dob", "1815"),
+                       ("Ada Lovelace", "employer", "Charles Babbage"),
+                       ("Charles Babbage", "dob", "1791"),
+                       ("Analytical Engine", "designer", "Charles Babbage"),
+                       ("Ada Lovelace", "dod", "1852"),
+                       ("Alan Turing", "employer", "Bletchley Park"),
+                       ("Bletchley Park", "country", "England")]:
+    rc, out = run("query", "--store", pstore, "--entity", ent, "--attr", attr)
+    check(f"R4 prose fact {ent}/{attr}", out.get("value") == val, out)
+doc3 = os.path.join(tmp, "doc3.txt")
+with open(doc3, "w") as f:
+    f.write("Ada Lovelace was born in 1815.\n"
+            "The Eiffel Tower is a famous landmark in Paris.\n"
+            "Nothing to see.\n")
+rc, out = run("ingest-text", "--text", doc3, "--store", os.path.join(tmp, "docstore3"))
+lines = [u.get("text") for u in out.get("extract", {}).get("unmatched_lines", [])]
+check("R4 unmatched lines reported with their text",
+      out.get("extract", {}).get("matched") == 1
+      and "The Eiffel Tower is a famous landmark in Paris." in lines
+      and "Nothing to see." in lines, out)
+
+# R5: every CSV row that yields no fact is counted, including blank entity/value.
+empty_csv = os.path.join(tmp, "empty.csv")
+with open(empty_csv, "w") as f:
+    f.write("entity,attribute,value\n\n,,,\nLyon,population,522250\n,population,1\n")
+rc, out = run("ingest", "--csv", empty_csv, "--store", os.path.join(tmp, "emptystore"))
+check("R5 blank-line CSV: 2 rows counted, 1 fact stored",
+      out.get("skipped_rows") == 2 and out.get("facts") == 1, out)
+empty_csv2 = os.path.join(tmp, "empty2.csv")
+with open(empty_csv2, "w") as f:
+    f.write("entity,attribute,value\nLyon,population,1\nParis,capital,\n")
+rc, out = run("ingest", "--csv", empty_csv2, "--store", os.path.join(tmp, "emptystore2"))
+check("R5 empty value row counted", out.get("skipped_rows") == 1 and out.get("facts") == 1, out)
+
 print("ALL CLI TESTS PASSED")
