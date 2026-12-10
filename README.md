@@ -44,6 +44,19 @@ Bring your own facts — a CSV of triples, or simple prose:
 
 Dependencies: Python 3.10+ with numpy. The C engine and GPU kernels are optional extras (see below).
 
+## Web UI
+
+```bash
+./loom ui            # http://127.0.0.1:8765 — ask questions, paste/upload documents, manage facts
+```
+
+The single-page UI (no dependencies, stdlib server) lets you: ask natural
+questions and see the exact answer or an honest abstention; ingest prose
+(pattern-based extraction, demo-grade — unmatched lines are reported) or
+CSV triples by paste or file upload; update/delete facts; browse stores
+and stats. Paths are confined to `LOOM_UI_ROOT` (default: repo + system
+temp dir); it binds localhost only.
+
 ## Use it from your LLM client (MCP)
 
 LOOM ships a dependency-free [MCP](https://modelcontextprotocol.io) server over stdio, so any MCP-capable client (Claude Desktop, OpenCode, …) gets typed tools: `loom_ingest_csv`, `loom_ingest_text`, `loom_query`, `loom_query_text`, `loom_update`, `loom_stats`, `loom_list_stores`.

@@ -263,8 +263,7 @@ def extract_text_facts(text):
     return rows, {"lines": len(lines), "matched": matched, "unmatched": len(lines) - matched, "facts": len(rows)}
 
 
-def ingest_text(text_path, store):
-    text = open(text_path, encoding="utf-8-sig").read()
+def ingest_text_content(text, store):
     rows, stats = extract_text_facts(text)
     if not rows:
         raise ValueError(f"{text_path}: no facts matched the built-in patterns (stats={stats}); "
@@ -277,6 +276,10 @@ def ingest_text(text_path, store):
     summary = ingest_csv(triples, store)
     return {"ok": True, "store": store, "extract": stats, "triples_csv": triples,
             "persons": summary["persons"], "facts": summary["facts"]}
+
+
+def ingest_text(text_path, store):
+    return ingest_text_content(open(text_path, encoding="utf-8-sig").read(), store)
 
 
 NEGATION_PHRASES = ["no longer", "never worked", "never employed", "does not work",

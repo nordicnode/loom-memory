@@ -112,6 +112,11 @@ def cmd_test(args):
     return subprocess.run([sys.executable, t]).returncode
 
 
+def cmd_ui(args):
+    import ui_server
+    return ui_server.run(args.host, args.port, args.store)
+
+
 def cmd_mcp(args):
     import mcp_server
     return mcp_server.run()
@@ -170,6 +175,11 @@ def main(argv=None):
 
     ptest = sub.add_parser("test", help="run the correctness test suite")
     ptest.set_defaults(fn=cmd_test)
+
+    pui = sub.add_parser("ui", help="run the web UI (ask questions, add documents)")
+    pui.add_argument("--host", default="127.0.0.1"); pui.add_argument("--port", type=int, default=8765)
+    pui.add_argument("--store", default="")
+    pui.set_defaults(fn=cmd_ui)
 
     pmcp = sub.add_parser("mcp", help="run the MCP server on stdio (for LLM clients)")
     pmcp.set_defaults(fn=cmd_mcp)
