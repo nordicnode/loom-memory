@@ -129,4 +129,17 @@ check("B5 a registered alias of located_in answers the question",
       r.get("entities") == ["Lyon"], r)
 check("B5 the answer names the alias attribute", r.get("attribute") == "ortsbezug", r)
 
+# B6 (round 10): --create adds unknown entities and attributes first.
+store7 = os.path.join(tmp, "create")
+run("ingest", "--csv", write("c1.csv", "entity,attribute,value\nLyon,population,1\n"), "--store", store7)
+rc, r = run("update-batch", "--store", store7, "--create", "--csv",
+            write("c2.csv", "entity,attribute,value\nMarseille,mayor,Benoit Payan\nLyon,population,2\n"))
+check("B6 --create adds the entity and the attribute", rc == 0 and r.get("updated") == 2, r)
+check("B6 the new fact is readable",
+      (q(store7, "--entity", "Marseille", "--attr", "mayor") or {}).get("value") == "Benoit Payan", r)
+rc, r = run("update-batch", "--store", store7, "--csv",
+            write("c3.csv", "entity,attribute,value\nGhost,mayor,Nobody\n"))
+check("B6 without --create an unknown entity is skipped",
+      rc == 0 and r.get("updated") == 0 and r.get("skipped_rows") == 1, r)
+
 print("\nall batch checks passed")
