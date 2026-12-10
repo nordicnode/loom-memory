@@ -15,6 +15,7 @@ Examples:
   ./loom explain --store /tmp/opencode/store --entity "Ada Lovelace" --attr employer
   ./loom update --store /tmp/opencode/store --entity "Ada Lovelace" --attr employer --value "Analytical Engines Ltd"
   ./loom update-batch --store /tmp/opencode/store --csv changes.csv      # many updates, one process
+  ./loom compact --store /tmp/opencode/store --keep-roots 1             # drop old versions
   ./loom stats --store /tmp/opencode/store
   ./loom stores --root /tmp/opencode
   ./loom mcp            # run the MCP server on stdio
@@ -139,6 +140,10 @@ def cmd_add_attribute(args):
 
 def cmd_stats(args):
     return emit(loom_core.store_stats(args.store), args.pretty)
+
+
+def cmd_compact(args):
+    return emit(loom_core.compact_store(args.store, keep_roots=args.keep_roots), args.pretty)
 
 
 def cmd_stores(args):
@@ -325,6 +330,12 @@ def main(argv=None):
     ps = sub.add_parser("stats", help="describe a store")
     ps.add_argument("--store", required=True)
     ps.set_defaults(fn=cmd_stats)
+
+    pco = sub.add_parser("compact", help="keep only the newest versions of a store (drop old roots)")
+    pco.add_argument("--store", required=True)
+    pco.add_argument("--keep-roots", type=int, default=1,
+                     help="how many versions to keep, newest last (default 1)")
+    pco.set_defaults(fn=cmd_compact)
 
     pst = sub.add_parser("stores", help="list LOOM stores under a root directory")
     pst.add_argument("--root", required=True)
