@@ -3,6 +3,20 @@
 Newest first. Each entry names what changed for a user of the CLI, the MCP
 server or the web UI.
 
+## Round 13 — lists without a comma, and compaction
+
+- A subject list without a comma now expands when the verb is plural: `Lyon
+  and Nice are in France` is two places, and `Paris and Lyon were founded in
+  1800` is two facts. A singular verb keeps one name, so `Barnes and Noble` and
+  `Procter and Gamble` stay whole. Where the agreement is unclear the name
+  stays whole and nothing is stored.
+- `loom compact --store S [--keep-roots N]` keeps the newest versions and drops
+  the old roots. Answers do not change, a deleted fact stays deleted, the alias
+  map survives, and a second run is a no-op. The new store is built beside the
+  old one and swapped in, so a failure leaves the original untouched. On a
+  two-fact store with 200 single updates it took 201 roots and 57,453 bytes
+  down to 1 root and 6,586 bytes.
+
 ## Round 12 — documentation split
 
 - `README.md` is a front page again: what LOOM is, install, a ten-command
