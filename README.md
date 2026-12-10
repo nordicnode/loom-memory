@@ -89,8 +89,23 @@ A location sentence never claims `country` unless the value is a known country n
 `X is in Paris` is `located_in`; `X is in England` is `country`.
 
 Every line that produces no fact is reported in `extract.unmatched_lines` with a
-`reason`: `no-pattern` (no template matched, so use CSV triples), `question`, `negated`
-or `bad-triple`. A question and a negative claim are never stored.
+`reason`: `no-pattern` (no template matched, so use CSV triples), `question`, `negated`,
+`hedged`, `pronoun` or `bad-triple`. The summary counts them: `questions`, `negations`,
+`hedged`, `pronouns`, and `skipped_nonfacts`.
+
+Three kinds of line never become a fact:
+
+- **A question** (`Who worked at Google?`) and **a negative claim** (`Ada Lovelace did
+  not work at Google`). A negative claim has no stored form, so it is skipped.
+- **A hedged claim.** One hedge anywhere in the line and nothing is stored: `according
+  to`, `reportedly`, `apparently`, `supposedly`, `allegedly`, `unconfirmed`, `presumably`,
+  `perhaps`, `possibly`, `probably`, `rumour(s)`, `sources say / suggest / claim`, `some
+  sources`, `it is claimed / said`, `I think`, `we believe`, `may have`, `might`, `could`,
+  `seems`, `there may be`. This also keeps a hedge word out of an entity name: `Some
+  sources say Paris has a population of 3000000` stores nothing, not an entity `Some`.
+- **A pronoun subject.** `She worked for Microsoft` names no entity, so it is skipped
+  with `reason: "pronoun"` and counted in `pronouns`; resolving it is the caller's job.
+  A pronoun inside a real name still works: `Sheila worked for Microsoft` is stored.
 
 ## Attribute aliases
 
@@ -143,8 +158,9 @@ number of entities, not a search through every value:
 | 5,000 entities | 0.9 ms | 0.36 s |
 | 1,000,000 entities | 2.2 ms | 1.6 s |
 
-The attribute column is read once per store version and kept as a sorted code
-array, so a repeat lookup is a binary search, not another walk. At 1M facts the
+The attribute column is read once per store version and per root, and kept as a
+sorted code array, so a repeat lookup is a binary search, not another walk — a
+repeat lookup at an old `--root N` does not walk that root's column again. At 1M facts the
 first call in a process costs 0.97 s — the store load plus the one sort — and
 each later call costs 2.2 ms, against 212 ms per call when every call walked the
 column. A CLI call is mostly the store load.
@@ -207,6 +223,12 @@ for the whole batch.
 # {"ok": true, "updated": 1000, "skipped_rows": 1, "root_index": 3, ...}
 ```
 
+`--create` (or `--create-entity` / `--create-attribute`) adds an unknown entity
+or attribute first instead of skipping its row, for a first write that names a
+new name. When the store must grow to fit a new entity, LOOM rebuilds the
+lattice and the result says `"rebuilt": true` with `"history_reset": true`, so
+an old `--root N` is gone.
+
 Every row is canonicalised through the alias map, exactly like `update` and
 `merge`. A malformed row, an unknown entity or an unknown attribute is skipped
 and counted in `skipped_rows` (`skipped` names the first few), and the good rows
@@ -247,7 +269,7 @@ it binds localhost only.
 
 ## Use it from your LLM client (MCP)
 
-LOOM ships a dependency-free [MCP](https://modelcontextprotocol.io) server over stdio, so any MCP-capable client (Claude Desktop, OpenCode, …) gets typed tools: `loom_ingest_csv`, `loom_ingest_text`, `loom_query` (entity + attribute, entity alone, or attribute + value), `loom_who` (reverse lookup: every entity holding a value), `loom_query_text`, `loom_query_texts`, `loom_update`, `loom_alias`, `loom_aliases`, `loom_explain`, `loom_stats`, `loom_list_stores`.
+LOOM ships a dependency-free [MCP](https://modelcontextprotocol.io) server over stdio, so any MCP-capable client (Claude Desktop, OpenCode, …) gets typed tools: `loom_ingest_csv`, `loom_ingest_text`, `loom_query` (entity + attribute, entity alone, or attribute + value), `loom_who` (reverse lookup: every entity holding a value), `loom_query_text`, `loom_query_texts`, `loom_update`, `loom_update_batch` (many updates in one call: `rows` or a CSV, same counts as the CLI), `loom_alias`, `loom_aliases`, `loom_explain`, `loom_stats`, `loom_list_stores`.
 
 ```bash
 ./loom mcp    # stdio server; stdout is protocol-only, logs go to stderr
