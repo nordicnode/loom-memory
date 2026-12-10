@@ -146,6 +146,42 @@ def _vocab_codes(entry, man, attr, value):
     return m.get(target, [])
 
 
+# Round 10: a hedged sentence is not a fact. "According to rumours, Ada
+# Lovelace worked at Google" must never become employer=Google, and no hedge
+# word may end up inside an entity name ("Some sources say Paris ..." used to
+# store an entity called "Some"). The whole line is skipped and counted.
+_HEDGE_RE = re.compile(
+    r"\b(?:according\s+to|reportedly|apparently|supposedly|allegedly|unconfirmed"
+    r"|presumably|perhaps|possibly|probably|rumou?rs?"
+    r"|sources?\s+(?:say|says|said|suggest|suggests|claim|claims)"
+    r"|some\s+sources?|it\s+is\s+(?:claimed|said|believed|reported)"
+    r"|i\s+(?:think|believe)|we\s+(?:think|believe)"
+    r"|(?:may|might|must|could)\s+(?:have|be|has)\b|might|could"
+    r"|seems?|there\s+may\s+be)\b",
+    re.IGNORECASE,
+)
+
+# A bare pronoun names no entity. Resolving it is the caller's job, so the line
+# is skipped and counted instead of storing a fact about "She" (round 10).
+_PRONOUN_SUBJECTS = {"i", "you", "he", "she", "it", "we", "they", "his", "her",
+                     "its", "their", "them", "him", "us", "me", "my", "our",
+                     "your", "this", "that", "these", "those"}
+
+
+def is_hedged(text):
+    """True when the line hedges: no fact comes from it (round-10 review)."""
+    return bool(_HEDGE_RE.search(str(text)))
+
+
+def is_pronoun_subject(entity):
+    """True when a matched relation's entity is a bare pronoun.
+
+    "She worked for Microsoft" names no entity. A pronoun inside a longer name
+    ("Sheila", "Themba Ltd") is not a match, so real names still work.
+    """
+    return str(entity).strip().strip(".,!?").lower() in _PRONOUN_SUBJECTS
+
+
 # Other names writers give the location relation. A store that only has
 # `region` answers "which cities are in France?" as well as one that has
 # `located_in` (round-9 review: schema scatter hid the facts).
@@ -177,31 +213,38 @@ def relation_candidates(man, aliases, names, synonyms=()):
     return out
 
 
-def _reverse_rows(entry, man, lat, attr):
+def _reverse_rows(entry, man, lat, attr, root_id=None):
     """One attribute column as (sorted value codes, entity order behind them).
 
-    Built with a single batched walk and cached per store version, so the
-    first reverse lookup pays the walk and every later one is a binary search
-    (round-9 review: a full column walk is 212 ms at 1M facts).
+    Built with a single batched walk and cached per store version and root, so
+    the first reverse lookup pays the walk and every later one is a binary
+    search (round-9 review: a full column walk is 212 ms at 1M facts). An old
+    root is cached the same way, keyed by its root id, so a repeated lookup at
+    one old root does not walk the column again (round-10 review).
     """
     cache = entry.setdefault("rev_index", {})
-    hit = cache.get(attr)
+    key = (attr, root_id)
+    hit = cache.get(key)
     if hit is None:
         n = int(man.get("n_persons", 0) or 0)
         ai = man["attrs"].index(attr)
         keys = ((np.uint64(ai) << np.uint64(int(man["ent_bits"])))
                 | np.arange(n, dtype=np.uint64))
-        vals = np.asarray(np.atleast_1d(lat.get_batch(keys)), dtype=np.int32)
+        if root_id is None:
+            vals = np.asarray(np.atleast_1d(lat.get_batch(keys)), dtype=np.int32)
+        else:
+            vals = np.asarray(np.fromiter((lat.get_at_root(int(root_id), int(k)) for k in keys),
+                                          dtype=np.int32, count=n), dtype=np.int32)
         order = np.argsort(vals, kind="stable")
         hit = (vals[order], order)
         if len(cache) < 8:
-            cache[attr] = hit
+            cache[key] = hit
     return hit
 
 
-def _reverse_hits(entry, man, lat, attr, codes):
-    """Entity indexes holding one of `codes` at the latest root."""
-    svals, order = _reverse_rows(entry, man, lat, attr)
+def _reverse_hits(entry, man, lat, attr, codes, root_id=None):
+    """Entity indexes holding one of `codes` at one root (latest by default)."""
+    svals, order = _reverse_rows(entry, man, lat, attr, root_id)
     parts = []
     for c in codes:
         lo = int(np.searchsorted(svals, int(c), "left"))
@@ -239,17 +282,8 @@ def reverse_lookup(store, attribute, value, root_index=None):
     if not codes or n <= 0:
         out["how"] = "missing-value"
         return out
-    ai = man["attrs"].index(attr)
-    ent_bits = int(man["ent_bits"])
-    keys = ((np.uint64(ai) << np.uint64(ent_bits))
-            | np.arange(n, dtype=np.uint64))
-    if root_index is None:
-        idxs = _reverse_hits(entry, man, lat, attr, codes)
-    else:
-        root_id = core._resolve_root(man, lat, root_index)
-        vals = np.asarray(np.fromiter((lat.get_at_root(root_id, int(k)) for k in keys),
-                                      dtype=np.int32, count=n))
-        idxs = np.nonzero(np.isin(vals, np.array(codes, dtype=np.int32)))[0]
+    root_id = None if root_index is None else core._resolve_root(man, lat, root_index)
+    idxs = _reverse_hits(entry, man, lat, attr, codes, root_id)
     names = sorted(linker.names[int(i)] for i in idxs)
     out["value"] = core.decode_value(man, attr, codes[0]) or value
     if not names:
@@ -445,7 +479,7 @@ def read_update_rows(csv_path):
     return rows, bad
 
 
-def update_batch(store, csv_path, source=None):
+def update_batch(store, csv_path, source=None, create_entity=False, create_attribute=False):
     """Apply many single-fact updates in one process: one store load, one save.
 
     Each row is canonicalised through the alias map, exactly like `update` and
@@ -453,6 +487,10 @@ def update_batch(store, csv_path, source=None):
     skipped and counted; the good rows still apply. One new root holds the
     whole batch, so `explain` shows one write event per row with its own value
     (round-9 review: 1000 `update` calls were 1000 process starts).
+
+    `create_entity` / `create_attribute` add an unknown name first, like
+    `update --create-entity`, so the first write of an agent's memory can name
+    a new entity or column (round-10 review).
     """
     core = _core()
     rows, bad = read_update_rows(csv_path)
@@ -463,6 +501,37 @@ def update_batch(store, csv_path, source=None):
         entry = core._cached_entry(store)
         out["root_index"] = len(entry["man"].get("roots") or [entry["lat"].root]) - 1
         return out
+    # round 10: --create. A name that fits the current schema is added in the
+    # locked pass below (fast, history kept). When the bit capacity is reached
+    # the proven add-entity / add-attribute path rebuilds the store first, and
+    # that rebuild is reported in `rebuilt`.
+    added_entities, added_attributes = [], []
+    if create_entity or create_attribute:
+        man0, _ = core.load_store(store)
+        aliases0 = load_aliases(store)
+        names0 = core._store_names(store, man0)
+        known = {normalize(n) for n in names0}
+        have = {a.lower() for a in man0["attrs"]}
+        for nm, a, _v in rows:
+            if create_entity and normalize(nm) not in known and nm not in added_entities:
+                added_entities.append(nm)
+            if create_attribute:
+                canon = str(aliases0.get(a.lower(), a.lower()))
+                if canon.lower() not in have and canon not in added_attributes:
+                    added_attributes.append(canon)
+        room = (len(names0) + len(added_entities) <= (1 << int(man0["ent_bits"]))
+                and len(man0["attrs"]) + len(added_attributes) <= (1 << int(man0["attr_bits"])))
+        if not room:
+            rebuilt = False
+            for nm in added_entities:
+                rebuilt = bool(core.add_entity(store, nm).get("rebuilt")) or rebuilt
+            for a in added_attributes:
+                rebuilt = bool(core.add_attribute(store, a).get("rebuilt")) or rebuilt
+            out["rebuilt"] = rebuilt
+            if rebuilt:
+                # a rebuild compiles a new lattice, so old roots are gone: say so
+                out["history_reset"] = True
+            added_entities, added_attributes = [], []
     with core._store_lock(store):
         man, lat = core.load_store(store, writable=True)
         names = core._store_names(store, man)
@@ -473,6 +542,14 @@ def update_batch(store, csv_path, source=None):
         amb = core._load_ambiguous(store)
         if "roots" not in man or not man["roots"]:
             man["roots"] = [lat.root]
+        # round 10: a new name found with room is added in this same locked
+        # pass, like merge: no separate pass, and the root history is kept
+        for a in added_attributes:
+            man["attrs"].append(a)
+            man["vocab"][a] = []
+        for nm in added_entities:
+            name_to_idx[normalize(nm)] = len(names)
+            names.append(nm)
         events = []
         for i, (nm, a, v) in enumerate(rows):
             ent = name_to_idx.get(normalize(nm))
@@ -511,6 +588,17 @@ def update_batch(store, csv_path, source=None):
         man["nodes"] = lat.n_nodes
         man["n_facts"] = int(man.get("n_facts", 0)) + sum(1 for ev in events
                                                          if ev["previous_value"] is None)
+        if added_entities:
+            man["n_persons"] = len(names)
+            if man.get("format", 1) >= 2:
+                core._write_linker_files(store, names)
+                man["format"] = 3
+                man["persons_file"] = "persons.npz"
+                man["linker_file"] = "linker.npz"
+            else:
+                man["persons"] = names
+        out["added_entities"] = added_entities
+        out["added_attributes"] = added_attributes
         lat.save(os.path.join(store, man.get("lattice_file", "lattice.npz")))
         apath = os.path.join(store, "ambiguous.npy")
         np.save(apath + ".tmp.npy", np.array(sorted(amb), dtype=np.uint64))
