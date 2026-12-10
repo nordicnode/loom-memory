@@ -118,7 +118,10 @@ def cmd_update(args):
 
 
 def cmd_update_batch(args):
-    return emit(loom_schema.update_batch(args.store, args.csv, source=args.source), args.pretty)
+    return emit(loom_schema.update_batch(args.store, args.csv, source=args.source,
+                                         create_entity=args.create_entity or args.create,
+                                         create_attribute=args.create_attribute or args.create),
+                args.pretty)
 
 
 def cmd_merge(args):
@@ -290,6 +293,12 @@ def main(argv=None):
                          help="apply many entity,attribute,value updates in one process")
     pub.add_argument("--store", required=True); pub.add_argument("--csv", required=True)
     pub.add_argument("--source", default=None, help="provenance source label recorded per fact")
+    pub.add_argument("--create", action="store_true",
+                     help="add unknown entities and attributes instead of skipping their rows")
+    pub.add_argument("--create-entity", action="store_true",
+                     help="add an unknown entity instead of skipping its row")
+    pub.add_argument("--create-attribute", action="store_true",
+                     help="add an unknown attribute instead of skipping its row")
     pub.set_defaults(fn=cmd_update_batch)
 
     pm = sub.add_parser("merge", help="bulk-merge a CSV of facts into an existing store")
