@@ -8,7 +8,7 @@ indents the JSON before or after the subcommand.
 usage: loom [-h] [--pretty]
             {ingest,ingest-text,query,query-text,alias,aliases,explain,update,
              update-batch,merge,add-entity,add-attribute,delete,stats,compact,
-             stores,demo,bench,test,ui,mcp} ...
+             stores,demo,bench,bench-docs,test,ui,mcp} ...
 ```
 
 `--store PATH` names the store directory. It is created when the command writes,
@@ -36,6 +36,7 @@ and must already exist for a read.
 | `loom compact` | keep only the newest versions and drop the old roots |
 | `loom stores` | list the stores under a directory |
 | `loom bench` | run the benchmark |
+| `loom bench-docs` | extraction recall and precision on the document corpus |
 | `loom test` | run the correctness suite |
 | `loom ui` | serve the web page |
 | `loom mcp` | serve the MCP tools on stdio |
@@ -101,6 +102,10 @@ Three shapes: one entity and one attribute, one attribute and one value
 
 `--root N` reads an older store version. A missing fact gives
 `{"answered": false, "how": "missing-fact", ...}`.
+
+A plain exact query on a large store answers from the binary index files without
+loading numpy, so a cold query is one process start plus a small read (0.090 s
+at 200k facts). The answer is the same JSON as above.
 
 ## loom query-text
 
@@ -211,11 +216,15 @@ An unknown fact gives `"history": []` and exit 0.
 # {"store": "./s", "persons": 40, "facts": 120, "attrs": [...], "depth": 6,
 #  "nodes": 214, "bytes_per_fact": 6.9, "lattice_bytes": 828,
 #  "store_bytes_total": 10680, "total_bytes_per_fact": 89.0,
-#  "ambiguous_facts": 0, "by_attribute": {"birthplace": 20, ...}, "roots": 1}
+#  "ambiguous_facts": 0, "by_attribute": {"birthplace": 20, ...},
+#  "roots": 1, "oldest_root_ts": "...",
+#  "name_index": {"file": "persons.npz", "binary": false, "rebuilt_on_open": false}}
 ```
 
 `bytes_per_fact` is the lattice alone; `total_bytes_per_fact` counts every file
-in the store.
+in the store. `name_index.binary` is true when the store keeps its names in
+`names.idx` (above 20,000 names); `rebuilt_on_open` is true once, when an older
+store builds that index at its first open.
 
 ## loom compact
 
@@ -225,6 +234,7 @@ rest, so a store that is written to often does not grow without limit.
 ```bash
 ./loom compact --store ./s                    # keep the newest version only
 ./loom compact --store ./s --keep-roots 5     # keep the last five versions
+./loom compact --store ./s --dry-run          # measure, change nothing
 # {"ok": true, "store": "./s", "bytes_before": 57453, "bytes_after": 6586,
 #  "roots_before": 201, "roots_after": 1, "dropped_roots": 200}
 ```
@@ -237,6 +247,10 @@ store answer the last N states. A second run is a no-op and reports
 The new store is built beside the old one and swapped in at the end, so a
 failure leaves the original untouched. `--keep-roots 0` and a store that does
 not exist are clean errors (exit 2).
+
+`--dry-run` does the same rebuild in a copy beside the store, measures it and
+throws the copy away, so `bytes_after` is a real size and not an estimate. The
+answer adds `"dry_run": true` and `stats.roots` does not change.
 
 ## loom stores
 
@@ -251,6 +265,28 @@ not exist are clean errors (exit 2).
 ./loom bench --quick     # writes results/bench_quick.json
 ./loom bench             # full run
 ```
+
+## loom bench-docs
+
+Runs the prose extractor over the labelled document corpus in
+`benchmark/docs_corpus.jsonl`: 229 lines over 9 documents, each line with the
+triples it must store (an empty list for a heading, a code fence, a table row, a
+URL line, a question, a negation, a hedge or a pronoun subject).
+
+```bash
+./loom bench-docs --json
+# {"ok": true, "lines": 229, "documents": 9, "lines_with_facts": 133,
+#  "expected_facts": 190, "stored_facts": 190, "recall": 1.0,
+#  "precision": 1.0, "false_facts": 0, "missed_facts": 0,
+#  "coverage": 0.5808, "by_document": {"companies.md": 27, ...},
+#  "missed": [], "false_examples": [], "elapsed_s": 0.012}
+```
+
+`recall` is the share of the stated facts that were stored (mean over the lines
+that state one), `precision` the share of the stored facts the corpus states,
+`false_facts` the facts stored where the corpus states none, and `coverage` the
+share of lines that state a fact. `--corpus PATH` reads another corpus of the
+same shape.
 
 ## loom test
 

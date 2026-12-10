@@ -14,6 +14,7 @@ Tools (all paths are filesystem paths on the machine running this server):
   loom_query_texts   answer a list of natural questions in one call
   loom_update        persistent single-fact update (path-copying)
   loom_update_batch  many updates in one call (rows or a CSV), same counts as the CLI
+  loom_compact       drop old roots (or dry_run to measure first)
   loom_alias         register attribute aliases (one relation, one name)
   loom_aliases       list the attribute aliases of a store
   loom_explain       history of one fact (ingest/update/delete, oldest first)
@@ -231,6 +232,23 @@ TOOLS = {
         "Describe a LOOM store: persons, facts, attributes, depth, nodes, bytes/fact.",
         _schema({"store_path": _str()}, ["store_path"]),
         lambda a: loom_core.store_stats(check_path(a["store_path"], "store_path")),
+    ),
+    "loom_compact": (
+        "Keep only the newest versions of a LOOM store and drop the old roots, so a "
+        "store that is written to often stops growing. Answers do not change, a "
+        "deleted fact stays deleted, the alias map survives, and a second run is a "
+        "no-op that reports dropped_roots 0. keep_roots defaults to 1 (newest only). "
+        "dry_run measures bytes_before, bytes_after and dropped_roots and changes "
+        "nothing on disk.",
+        _schema({"store_path": _str(),
+                 "keep_roots": {"type": "integer",
+                                "description": "versions to keep, newest last (default 1)"},
+                 "dry_run": {"type": "boolean",
+                             "description": "report the result and change nothing"}},
+                ["store_path"]),
+        lambda a: loom_core.compact_store(check_path(a["store_path"], "store_path"),
+                                          keep_roots=int(a.get("keep_roots") or 1),
+                                          dry_run=bool(a.get("dry_run"))),
     ),
     "loom_list_stores": (
         "List LOOM stores (directories containing manifest.json) under a root directory.",

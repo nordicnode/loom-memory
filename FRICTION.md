@@ -59,6 +59,10 @@ this session. Status: **Fixed** (in repo), **Mitigated**, or **Open**.
     (ingest real documents → answer) remain the biggest missing validation.
     **Partially addressed (v6/v7):** E2E_REPORT.md session + `loom
     ingest-text` document path; a full document-corpus benchmark is still open.
+    **Fixed (round 14):** `./loom bench-docs --json` reads a labelled document
+    corpus (`benchmark/docs_corpus.jsonl`, 229 lines over 9 documents) and
+    reports recall, precision, false facts and coverage: recall 1.00, precision
+    1.00, 0 false facts, 0.012 s.
 15. **Historical bugs are documented but not all have regression tests in C**
     (key-field overflow and intern rehash fixes are covered by full-corpus
     verification runs; the chained-skip bug has Python regression tests).
@@ -83,9 +87,14 @@ make bench-quick                              # smoke benchmark
     across processes). Python-library update API was undocumented;
     README now has a Python API section.
 13. **`core/build.sh` silently skipped the GPU cubin** — now prints NOTE.
-14. **Per-invocation linker rebuild + JSON name-list manifest** remain the
-    top scaling friction (0.27 s CLI query at 20k names, mostly startup);
-    binary store format is the #1 next improvement (E2E_REPORT.md).
+14. **Per-invocation linker rebuild + JSON name-list manifest** were the top
+    scaling friction (0.27 s CLI query at 20k names; 185 total bytes per fact
+    at 200k). **Fixed (round 14):** a store above 20k names keeps `names.idx`
+    and `values.idx` (binary CSR) instead of the JSON name list, and does not
+    build the token/trigram linker. At 200k facts the store went from 184.69 to
+    72.59 total bytes per fact (36.9 MB to 14.5 MB) and a cold `loom query`
+    fell from 0.22 s to 0.090 s (median of 5). An old store builds the index on
+    its first open and the result says so.
 
 ## v9 findings (hard real-world pass, from external/agent use + IMDb eval)
 
@@ -105,9 +114,13 @@ make bench-quick                              # smoke benchmark
 19. **Multi-valued facts were silent** — queries now flag `multi_valued`.
 20. **Store corruption crashed with tracebacks** — corrupt/truncated
     stores now return JSON errors; writes are atomic; updates lock.
-21. Remaining: binary CSR for the linker index (JSON today), C-side
-    persistent updates, learned linker (embedding rescue measured at
-    +0.13pts — not adopted), full document-corpus benchmark.
+21. Remaining: C-side persistent updates, learned linker (embedding rescue
+    measured at +0.13pts — not adopted).
+    **Fixed (round 14): binary CSR name and value indexes** — `names.idx` and
+    `values.idx`, sorted UTF-8 bytes plus offsets, the same bytes for the same
+    store — and **a document corpus benchmark**: `./loom bench-docs --json`
+    reads `benchmark/docs_corpus.jsonl` (229 labelled lines over 9 documents)
+    and reports recall 1.00, precision 1.00 and 0 false facts in 0.012 s.
 
 ## v11 ingest hygiene (external review round)
 

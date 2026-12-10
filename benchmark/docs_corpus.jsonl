@@ -1,0 +1,229 @@
+{"doc": "geography.md", "text": "# Geography of Europe", "facts": []}
+{"doc": "geography.md", "text": "This page lists rivers, lowlands and the larger cities of the continent.", "facts": []}
+{"doc": "geography.md", "text": "## Lyon", "facts": []}
+{"doc": "geography.md", "text": "Lyon is in France.", "facts": [["Lyon", "country", "France"], ["Lyon", "located_in", "France"]]}
+{"doc": "geography.md", "text": "- Lyon is located in France.", "facts": [["Lyon", "country", "France"], ["Lyon", "located_in", "France"]]}
+{"doc": "geography.md", "text": "## Nice", "facts": []}
+{"doc": "geography.md", "text": "Nice is in France.", "facts": [["Nice", "country", "France"], ["Nice", "located_in", "France"]]}
+{"doc": "geography.md", "text": "- Nice is located in France.", "facts": [["Nice", "country", "France"], ["Nice", "located_in", "France"]]}
+{"doc": "geography.md", "text": "## Marseille", "facts": []}
+{"doc": "geography.md", "text": "Marseille is in France.", "facts": [["Marseille", "country", "France"], ["Marseille", "located_in", "France"]]}
+{"doc": "geography.md", "text": "- Marseille is located in France.", "facts": [["Marseille", "country", "France"], ["Marseille", "located_in", "France"]]}
+{"doc": "geography.md", "text": "## Bordeaux", "facts": []}
+{"doc": "geography.md", "text": "Bordeaux is in France.", "facts": [["Bordeaux", "country", "France"], ["Bordeaux", "located_in", "France"]]}
+{"doc": "geography.md", "text": "- Bordeaux is located in France.", "facts": [["Bordeaux", "country", "France"], ["Bordeaux", "located_in", "France"]]}
+{"doc": "geography.md", "text": "## Turin", "facts": []}
+{"doc": "geography.md", "text": "Turin is in Italy.", "facts": [["Turin", "country", "Italy"], ["Turin", "located_in", "Italy"]]}
+{"doc": "geography.md", "text": "- Turin is located in Italy.", "facts": [["Turin", "country", "Italy"], ["Turin", "located_in", "Italy"]]}
+{"doc": "geography.md", "text": "## Naples", "facts": []}
+{"doc": "geography.md", "text": "Naples is in Italy.", "facts": [["Naples", "country", "Italy"], ["Naples", "located_in", "Italy"]]}
+{"doc": "geography.md", "text": "- Naples is located in Italy.", "facts": [["Naples", "country", "Italy"], ["Naples", "located_in", "Italy"]]}
+{"doc": "geography.md", "text": "Kyoto is situated in Japan.", "facts": [["Kyoto", "country", "Japan"], ["Kyoto", "located_in", "Japan"]]}
+{"doc": "geography.md", "text": "Osaka is situated in Japan.", "facts": [["Osaka", "country", "Japan"], ["Osaka", "located_in", "Japan"]]}
+{"doc": "geography.md", "text": "Kyiv is situated in Ukraine.", "facts": [["Kyiv", "country", "Ukraine"], ["Kyiv", "located_in", "Ukraine"]]}
+{"doc": "geography.md", "text": "Odesa is situated in Ukraine.", "facts": [["Odesa", "country", "Ukraine"], ["Odesa", "located_in", "Ukraine"]]}
+{"doc": "geography.md", "text": "The river Rhone flows south through Lyon before it reaches the sea.", "facts": []}
+{"doc": "geography.md", "text": "| City | Country |", "facts": []}
+{"doc": "geography.md", "text": "| Lyon | France |", "facts": []}
+{"doc": "geography.md", "text": "| Nice | France |", "facts": []}
+{"doc": "geography.md", "text": "| Marseille | France |", "facts": []}
+{"doc": "geography.md", "text": "| Bordeaux | France |", "facts": []}
+{"doc": "geography.md", "text": "Lyon is in France. Paris has a population of 2100000.", "facts": [["Lyon", "country", "France"], ["Lyon", "located_in", "France"], ["Paris", "population", "2100000"]]}
+{"doc": "geography.md", "text": "Are the Alps higher than the Pyrenees?", "facts": []}
+{"doc": "geography.md", "text": "The Alps are possibly the highest range in Europe.", "facts": []}
+{"doc": "geography.md", "text": "See https://example.org/geography for the full table.", "facts": []}
+{"doc": "geography.md", "text": "```", "facts": []}
+{"doc": "geography.md", "text": "SELECT city FROM places WHERE country = 'France';", "facts": []}
+{"doc": "geography.md", "text": "```", "facts": []}
+{"doc": "companies.md", "text": "# Companies", "facts": []}
+{"doc": "companies.md", "text": "Note: figures below are for the year of the last audit.", "facts": []}
+{"doc": "companies.md", "text": "Boeing was founded in 1916.", "facts": [["Boeing", "founded", "1916"]]}
+{"doc": "companies.md", "text": "Toyota was founded in 1937.", "facts": [["Toyota", "founded", "1937"]]}
+{"doc": "companies.md", "text": "Airbus was founded in 1970.", "facts": [["Airbus", "founded", "1970"]]}
+{"doc": "companies.md", "text": "Siemens was founded in 1847.", "facts": [["Siemens", "founded", "1847"]]}
+{"doc": "companies.md", "text": "Nokia was founded in 1865.", "facts": [["Nokia", "founded", "1865"]]}
+{"doc": "companies.md", "text": "Fiat was founded in 1899.", "facts": [["Fiat", "founded", "1899"]]}
+{"doc": "companies.md", "text": "Philips was founded in 1891.", "facts": [["Philips", "founded", "1891"]]}
+{"doc": "companies.md", "text": "Ericsson was founded in 1876.", "facts": [["Ericsson", "founded", "1876"]]}
+{"doc": "companies.md", "text": "Rolls-Royce was founded in 1906.", "facts": [["Rolls-Royce", "founded", "1906"]]}
+{"doc": "companies.md", "text": "Volvo was founded in 1927.", "facts": [["Volvo", "founded", "1927"]]}
+{"doc": "companies.md", "text": "Airbus is headquartered in Toulouse.", "facts": [["Airbus", "headquarters", "Toulouse"]]}
+{"doc": "companies.md", "text": "Siemens is headquartered in Munich.", "facts": [["Siemens", "headquarters", "Munich"]]}
+{"doc": "companies.md", "text": "Nokia is headquartered in Espoo.", "facts": [["Nokia", "headquarters", "Espoo"]]}
+{"doc": "companies.md", "text": "Fiat is headquartered in Turin.", "facts": [["Fiat", "headquarters", "Turin"]]}
+{"doc": "companies.md", "text": "Philips is headquartered in Amsterdam.", "facts": [["Philips", "headquarters", "Amsterdam"]]}
+{"doc": "companies.md", "text": "Ericsson is headquartered in Stockholm.", "facts": [["Ericsson", "headquarters", "Stockholm"]]}
+{"doc": "companies.md", "text": "Volvo is headquartered in Gothenburg.", "facts": [["Volvo", "headquarters", "Gothenburg"]]}
+{"doc": "companies.md", "text": "Bosch is headquartered in Gerlingen.", "facts": [["Bosch", "headquarters", "Gerlingen"]]}
+{"doc": "companies.md", "text": "- Barnes and Noble is headquartered in New York.", "facts": [["Barnes and Noble", "headquarters", "New York"]]}
+{"doc": "companies.md", "text": "- Procter and Gamble is headquartered in Cincinnati.", "facts": [["Procter and Gamble", "headquarters", "Cincinnati"]]}
+{"doc": "companies.md", "text": "The company was reportedly founded in 1901.", "facts": []}
+{"doc": "companies.md", "text": "It is no longer headquartered in Lisbon.", "facts": []}
+{"doc": "companies.md", "text": "Boeing was founded in 1916 and is headquartered in Chicago.", "facts": [["Boeing", "founded", "1916"], ["Boeing", "headquarters", "Chicago"]]}
+{"doc": "companies.md", "text": "https://example.com/companies", "facts": []}
+{"doc": "companies.md", "text": "This section is under review by the legal team.", "facts": []}
+{"doc": "people.md", "text": "# People", "facts": []}
+{"doc": "people.md", "text": "Ada Lovelace was born in London.", "facts": [["Ada Lovelace", "birthplace", "London"]]}
+{"doc": "people.md", "text": "Ada Lovelace was born on 27 November 1815.", "facts": [["Ada Lovelace", "dob", "1815"], ["Ada Lovelace", "birthdate", "27 November 1815"]]}
+{"doc": "people.md", "text": "Ada Lovelace died in 1852.", "facts": [["Ada Lovelace", "dod", "1852"]]}
+{"doc": "people.md", "text": "Grace Hopper was born in New York City.", "facts": [["Grace Hopper", "birthplace", "New York City"]]}
+{"doc": "people.md", "text": "Grace Hopper was born on 1 January 1906.", "facts": [["Grace Hopper", "dob", "1906"], ["Grace Hopper", "birthdate", "1 January 1906"]]}
+{"doc": "people.md", "text": "Grace Hopper died in 1992.", "facts": [["Grace Hopper", "dod", "1992"]]}
+{"doc": "people.md", "text": "Alan Turing was born in London.", "facts": [["Alan Turing", "birthplace", "London"]]}
+{"doc": "people.md", "text": "Alan Turing was born on 7 June 1912.", "facts": [["Alan Turing", "dob", "1912"], ["Alan Turing", "birthdate", "7 June 1912"]]}
+{"doc": "people.md", "text": "Alan Turing died in 1954.", "facts": [["Alan Turing", "dod", "1954"]]}
+{"doc": "people.md", "text": "Katherine Johnson was born in White Sulphur Springs.", "facts": [["Katherine Johnson", "birthplace", "White Sulphur Springs"]]}
+{"doc": "people.md", "text": "Katherine Johnson was born on 24 February 1918.", "facts": [["Katherine Johnson", "dob", "1918"], ["Katherine Johnson", "birthdate", "24 February 1918"]]}
+{"doc": "people.md", "text": "Katherine Johnson died in 2020.", "facts": [["Katherine Johnson", "dod", "2020"]]}
+{"doc": "people.md", "text": "Charles Babbage was born in London.", "facts": [["Charles Babbage", "birthplace", "London"]]}
+{"doc": "people.md", "text": "Charles Babbage was born on 18 October 1791.", "facts": [["Charles Babbage", "dob", "1791"], ["Charles Babbage", "birthdate", "18 October 1791"]]}
+{"doc": "people.md", "text": "Charles Babbage died in 1871.", "facts": [["Charles Babbage", "dod", "1871"]]}
+{"doc": "people.md", "text": "Mary Somerville was born in Jedburgh.", "facts": [["Mary Somerville", "birthplace", "Jedburgh"]]}
+{"doc": "people.md", "text": "Mary Somerville was born on 29 November 1780.", "facts": [["Mary Somerville", "dob", "1780"], ["Mary Somerville", "birthdate", "29 November 1780"]]}
+{"doc": "people.md", "text": "Mary Somerville died in 1872.", "facts": [["Mary Somerville", "dod", "1872"]]}
+{"doc": "people.md", "text": "Ada Lovelace worked for Analytical Engines Ltd.", "facts": [["Ada Lovelace", "employer", "Analytical Engines Ltd"]]}
+{"doc": "people.md", "text": "Grace Hopper worked for Remington Rand.", "facts": [["Grace Hopper", "employer", "Remington Rand"]]}
+{"doc": "people.md", "text": "Katherine Johnson worked for NASA.", "facts": [["Katherine Johnson", "employer", "NASA"]]}
+{"doc": "people.md", "text": "Alan Turing worked for Bletchley Park.", "facts": [["Alan Turing", "employer", "Bletchley Park"]]}
+{"doc": "people.md", "text": "Mary Somerville worked for Royal Astronomical Society.", "facts": [["Mary Somerville", "employer", "Royal Astronomical Society"]]}
+{"doc": "people.md", "text": "Ada Lovelace is a mathematician.", "facts": [["Ada Lovelace", "occupation", "mathematician"]]}
+{"doc": "people.md", "text": "Grace Hopper is a computer scientist.", "facts": [["Grace Hopper", "occupation", "computer scientist"]]}
+{"doc": "people.md", "text": "Mary Somerville is a writer.", "facts": [["Mary Somerville", "occupation", "writer"]]}
+{"doc": "people.md", "text": "Alan Turing is a logician.", "facts": [["Alan Turing", "occupation", "logician"]]}
+{"doc": "people.md", "text": "She was born in Paris.", "facts": []}
+{"doc": "people.md", "text": "He worked for IBM for thirty years.", "facts": []}
+{"doc": "people.md", "text": "When was Ada Lovelace born?", "facts": []}
+{"doc": "people.md", "text": "Mary Somerville did not work for the Royal Society.", "facts": []}
+{"doc": "people.md", "text": "| Person | Employer |", "facts": []}
+{"doc": "people.md", "text": "| Ada Lovelace | Analytical Engines Ltd |", "facts": []}
+{"doc": "people.md", "text": "Grace Hopper was born in New York City and worked for Remington Rand.", "facts": [["Grace Hopper", "birthplace", "New York City"], ["Grace Hopper", "employer", "Remington Rand"]]}
+{"doc": "science.md", "text": "# Science and engineering", "facts": []}
+{"doc": "science.md", "text": "The Eiffel Tower was designed by Gustave Eiffel.", "facts": [["Eiffel Tower", "designer", "Gustave Eiffel"]]}
+{"doc": "science.md", "text": "The Brooklyn Bridge was designed by John Roebling.", "facts": [["Brooklyn Bridge", "designer", "John Roebling"]]}
+{"doc": "science.md", "text": "The Palm House was designed by Decimus Burton.", "facts": [["Palm House", "designer", "Decimus Burton"]]}
+{"doc": "science.md", "text": "The Sagrada Familia was designed by Antoni Gaudi.", "facts": [["Sagrada Familia", "designer", "Antoni Gaudi"]]}
+{"doc": "science.md", "text": "Middlemarch was written by George Eliot.", "facts": [["Middlemarch", "author", "George Eliot"]]}
+{"doc": "science.md", "text": "Leviathan was written by Thomas Hobbes.", "facts": [["Leviathan", "author", "Thomas Hobbes"]]}
+{"doc": "science.md", "text": "Cosmos was written by Carl Sagan.", "facts": [["Cosmos", "author", "Carl Sagan"]]}
+{"doc": "science.md", "text": "Silent Spring was written by Rachel Carson.", "facts": [["Silent Spring", "author", "Rachel Carson"]]}
+{"doc": "science.md", "text": "```python", "facts": []}
+{"doc": "science.md", "text": "print('Eiffel Tower, designed by Gustave Eiffel')", "facts": []}
+{"doc": "science.md", "text": "```", "facts": []}
+{"doc": "science.md", "text": "The experiment ran for eleven weeks without a fault.", "facts": []}
+{"doc": "science.md", "text": "Tim Berners-Lee invented the World Wide Web.", "facts": []}
+{"doc": "science.md", "text": "Is the bridge still open to traffic?", "facts": []}
+{"doc": "travel.md", "text": "# Travel notes", "facts": []}
+{"doc": "travel.md", "text": "The Louvre is located in Paris.", "facts": [["Louvre", "located_in", "Paris"]]}
+{"doc": "travel.md", "text": "The Prado is located in Madrid.", "facts": [["Prado", "located_in", "Madrid"]]}
+{"doc": "travel.md", "text": "The Rijksmuseum is located in Amsterdam.", "facts": [["Rijksmuseum", "located_in", "Amsterdam"]]}
+{"doc": "travel.md", "text": "The Acropolis Museum is located in Athens.", "facts": [["Acropolis Museum", "located_in", "Athens"]]}
+{"doc": "travel.md", "text": "The Vatican Museums is located in Vatican City.", "facts": [["Vatican Museums", "country", "Vatican City"], ["Vatican Museums", "located_in", "Vatican City"]]}
+{"doc": "travel.md", "text": "The Uffizi is located in Florence.", "facts": [["Uffizi", "located_in", "Florence"]]}
+{"doc": "travel.md", "text": "The Hermitage is located in Saint Petersburg.", "facts": [["Hermitage", "located_in", "Saint Petersburg"]]}
+{"doc": "travel.md", "text": "The Prado Annex is located in Toledo.", "facts": [["Prado Annex", "located_in", "Toledo"]]}
+{"doc": "travel.md", "text": "- The Louvre is located in Paris.", "facts": [["Louvre", "located_in", "Paris"]]}
+{"doc": "travel.md", "text": "- The Uffizi is located in Florence.", "facts": [["Uffizi", "located_in", "Florence"]]}
+{"doc": "travel.md", "text": "- Porto is in Portugal.", "facts": [["Porto", "country", "Portugal"], ["Porto", "located_in", "Portugal"]]}
+{"doc": "travel.md", "text": "- Seville is in Spain.", "facts": [["Seville", "country", "Spain"], ["Seville", "located_in", "Spain"]]}
+{"doc": "travel.md", "text": "- Bergen is in Norway.", "facts": [["Bergen", "country", "Norway"], ["Bergen", "located_in", "Norway"]]}
+{"doc": "travel.md", "text": "- Ghent is in Belgium.", "facts": [["Ghent", "country", "Belgium"], ["Ghent", "located_in", "Belgium"]]}
+{"doc": "travel.md", "text": "Book the night train at www.example-travel.test/trains before June.", "facts": []}
+{"doc": "travel.md", "text": "The museum opens at nine each morning.", "facts": []}
+{"doc": "travel.md", "text": "The shuttle is reportedly free for students.", "facts": []}
+{"doc": "travel.md", "text": "| Museum | City |", "facts": []}
+{"doc": "travel.md", "text": "| The Hermitage | Saint Petersburg |", "facts": []}
+{"doc": "travel.md", "text": "The Acropolis Museum is located in Athens. The Uffizi is located in Florence.", "facts": [["Acropolis Museum", "located_in", "Athens"], ["Uffizi", "located_in", "Florence"]]}
+{"doc": "products.md", "text": "# Products", "facts": []}
+{"doc": "products.md", "text": "Nokia was founded in 1865.", "facts": [["Nokia", "founded", "1865"]]}
+{"doc": "products.md", "text": "Fiat was founded in 1899.", "facts": [["Fiat", "founded", "1899"]]}
+{"doc": "products.md", "text": "Philips was founded in 1891.", "facts": [["Philips", "founded", "1891"]]}
+{"doc": "products.md", "text": "Ericsson was founded in 1876.", "facts": [["Ericsson", "founded", "1876"]]}
+{"doc": "products.md", "text": "Nokia is headquartered in Espoo.", "facts": [["Nokia", "headquarters", "Espoo"]]}
+{"doc": "products.md", "text": "Fiat is headquartered in Turin.", "facts": [["Fiat", "headquarters", "Turin"]]}
+{"doc": "products.md", "text": "Philips is headquartered in Amsterdam.", "facts": [["Philips", "headquarters", "Amsterdam"]]}
+{"doc": "products.md", "text": "Ericsson is headquartered in Stockholm.", "facts": [["Ericsson", "headquarters", "Stockholm"]]}
+{"doc": "products.md", "text": "The first unit shipped in March.", "facts": []}
+{"doc": "products.md", "text": "This model did not sell well in cold markets.", "facts": []}
+{"doc": "products.md", "text": "Prices were possibly higher last year.", "facts": []}
+{"doc": "products.md", "text": "https://shop.example.test/catalogue", "facts": []}
+{"doc": "products.md", "text": "```", "facts": []}
+{"doc": "products.md", "text": "sku,price,stock", "facts": []}
+{"doc": "products.md", "text": "```", "facts": []}
+{"doc": "history.md", "text": "# History", "facts": []}
+{"doc": "history.md", "text": "The capital of France is Paris.", "facts": [["France", "capital", "Paris"]]}
+{"doc": "history.md", "text": "The capital of Italy is Rome.", "facts": [["Italy", "capital", "Rome"]]}
+{"doc": "history.md", "text": "The capital of Portugal is Lisbon.", "facts": [["Portugal", "capital", "Lisbon"]]}
+{"doc": "history.md", "text": "The capital of Norway is Oslo.", "facts": [["Norway", "capital", "Oslo"]]}
+{"doc": "history.md", "text": "The capital of Japan is Tokyo.", "facts": [["Japan", "capital", "Tokyo"]]}
+{"doc": "history.md", "text": "The capital of Belgium is Brussels.", "facts": [["Belgium", "capital", "Brussels"]]}
+{"doc": "history.md", "text": "Paris is the capital of France.", "facts": [["Paris", "capital_of", "France"]]}
+{"doc": "history.md", "text": "Rome is the capital of Italy.", "facts": [["Rome", "capital_of", "Italy"]]}
+{"doc": "history.md", "text": "Lisbon is the capital of Portugal.", "facts": [["Lisbon", "capital_of", "Portugal"]]}
+{"doc": "history.md", "text": "Boeing was founded in 1916.", "facts": [["Boeing", "founded", "1916"]]}
+{"doc": "history.md", "text": "Siemens was founded in 1847.", "facts": [["Siemens", "founded", "1847"]]}
+{"doc": "history.md", "text": "The treaty was signed in the winter of 1648.", "facts": []}
+{"doc": "history.md", "text": "Was the treaty signed in Munster?", "facts": []}
+{"doc": "history.md", "text": "The archive never moved to Bonn.", "facts": []}
+{"doc": "history.md", "text": "Rome is in Italy.", "facts": [["Rome", "country", "Italy"], ["Rome", "located_in", "Italy"]]}
+{"doc": "history.md", "text": "| Year | Event |", "facts": []}
+{"doc": "history.md", "text": "| 1916 | Boeing founded |", "facts": []}
+{"doc": "history.md", "text": "Paris is the capital of France. The capital of Italy is Rome.", "facts": [["Paris", "capital_of", "France"], ["Italy", "capital", "Rome"]]}
+{"doc": "notes.md", "text": "# Field notes", "facts": []}
+{"doc": "notes.md", "text": "These notes were typed on the train and are not checked.", "facts": []}
+{"doc": "notes.md", "text": "## Open questions", "facts": []}
+{"doc": "notes.md", "text": "Is the port open in winter?", "facts": []}
+{"doc": "notes.md", "text": "Which line runs to the airport?", "facts": []}
+{"doc": "notes.md", "text": "## Code used for the tally", "facts": []}
+{"doc": "notes.md", "text": "```python", "facts": []}
+{"doc": "notes.md", "text": "tally = sum(rows)", "facts": []}
+{"doc": "notes.md", "text": "```", "facts": []}
+{"doc": "notes.md", "text": "## Links", "facts": []}
+{"doc": "notes.md", "text": "https://example.org/notes/one", "facts": []}
+{"doc": "notes.md", "text": "See https://example.org/notes/two for the raw data.", "facts": []}
+{"doc": "notes.md", "text": "| Item | Count |", "facts": []}
+{"doc": "notes.md", "text": "| Trains | 4 |", "facts": []}
+{"doc": "notes.md", "text": "| Boats | 2 |", "facts": []}
+{"doc": "notes.md", "text": "She worked for the harbour office.", "facts": []}
+{"doc": "notes.md", "text": "They did not reach the coast before dark.", "facts": []}
+{"doc": "notes.md", "text": "The ferry was reportedly late again.", "facts": []}
+{"doc": "notes.md", "text": "Bergen is in Norway. Odesa is in Ukraine.", "facts": [["Bergen", "country", "Norway"], ["Bergen", "located_in", "Norway"], ["Odesa", "country", "Ukraine"], ["Odesa", "located_in", "Ukraine"]]}
+{"doc": "long.md", "text": "# Long paragraphs", "facts": []}
+{"doc": "long.md", "text": "Lyon is in France. The population of Lyon is 522969. Airbus is headquartered in Toulouse.", "facts": [["Lyon", "country", "France"], ["Lyon", "located_in", "France"], ["Lyon", "population", "522969"], ["Airbus", "headquarters", "Toulouse"]]}
+{"doc": "long.md", "text": "Siemens was founded in 1847. Siemens is headquartered in Munich. The capital of France is Paris.", "facts": [["Siemens", "founded", "1847"], ["Siemens", "headquarters", "Munich"], ["France", "capital", "Paris"]]}
+{"doc": "long.md", "text": "Ada Lovelace was born in London. Ada Lovelace worked for Analytical Engines Ltd. Ada Lovelace died in 1852.", "facts": [["Ada Lovelace", "birthplace", "London"], ["Ada Lovelace", "employer", "Analytical Engines Ltd"], ["Ada Lovelace", "dod", "1852"]]}
+{"doc": "long.md", "text": "The Eiffel Tower was designed by Gustave Eiffel. The Origin of Species was written by Charles Darwin.", "facts": [["Eiffel Tower", "designer", "Gustave Eiffel"], ["Origin", "author", "Charles Darwin"]]}
+{"doc": "long.md", "text": "Kyoto is in Japan. Osaka is in Japan. The population of Osaka is 2691000.", "facts": [["Kyoto", "country", "Japan"], ["Kyoto", "located_in", "Japan"], ["Osaka", "country", "Japan"], ["Osaka", "located_in", "Japan"], ["Osaka", "population", "2691000"]]}
+{"doc": "long.md", "text": "Nokia was founded in 1865. Nokia is headquartered in Espoo.", "facts": [["Nokia", "founded", "1865"], ["Nokia", "headquarters", "Espoo"]]}
+{"doc": "long.md", "text": "The note was written quickly and the figures were never checked.", "facts": []}
+{"doc": "long.md", "text": "```", "facts": []}
+{"doc": "long.md", "text": "raw,text", "facts": []}
+{"doc": "long.md", "text": "```", "facts": []}
+{"doc": "long.md", "text": "| Fact | Source |", "facts": []}
+{"doc": "long.md", "text": "## Museums in Germany", "facts": []}
+{"doc": "long.md", "text": "Bosch is headquartered in Gerlingen. Volvo is headquartered in Gothenburg.", "facts": [["Bosch", "headquarters", "Gerlingen"], ["Volvo", "headquarters", "Gothenburg"]]}
+{"doc": "long.md", "text": "| Museum | City | Opened |", "facts": []}
+{"doc": "long.md", "text": "| The Palm House | Kew | 1848 |", "facts": []}
+{"doc": "long.md", "text": "The Palm House was designed by Decimus Burton.", "facts": [["Palm House", "designer", "Decimus Burton"]]}
+{"doc": "long.md", "text": "Ghent is in Belgium.", "facts": [["Ghent", "country", "Belgium"], ["Ghent", "located_in", "Belgium"]]}
+{"doc": "long.md", "text": "Salzburg is in Austria.", "facts": [["Salzburg", "country", "Austria"], ["Salzburg", "located_in", "Austria"]]}
+{"doc": "long.md", "text": "Krakow is in Poland.", "facts": [["Krakow", "country", "Poland"], ["Krakow", "located_in", "Poland"]]}
+{"doc": "long.md", "text": "- Porto is in Portugal.", "facts": [["Porto", "country", "Portugal"], ["Porto", "located_in", "Portugal"]]}
+{"doc": "long.md", "text": "Seville is in Spain.", "facts": [["Seville", "country", "Spain"], ["Seville", "located_in", "Spain"]]}
+{"doc": "long.md", "text": "The Sagrada Familia was designed by Antoni Gaudi.", "facts": [["Sagrada Familia", "designer", "Antoni Gaudi"]]}
+{"doc": "long.md", "text": "Silent Spring was written by Rachel Carson.", "facts": [["Silent Spring", "author", "Rachel Carson"]]}
+{"doc": "long.md", "text": "Alan Turing was born in London.", "facts": [["Alan Turing", "birthplace", "London"]]}
+{"doc": "long.md", "text": "Mary Somerville was born in Jedburgh.", "facts": [["Mary Somerville", "birthplace", "Jedburgh"]]}
+{"doc": "long.md", "text": "Charles Babbage died in 1871.", "facts": [["Charles Babbage", "dod", "1871"]]}
+{"doc": "long.md", "text": "Katherine Johnson was employed by NASA.", "facts": [["Katherine Johnson", "employer", "NASA"]]}
+{"doc": "long.md", "text": "Fiat was founded in 1899. Fiat is headquartered in Turin.", "facts": [["Fiat", "founded", "1899"], ["Fiat", "headquarters", "Turin"]]}
+{"doc": "long.md", "text": "Lisbon is the capital of Portugal.", "facts": [["Lisbon", "capital_of", "Portugal"]]}
+{"doc": "long.md", "text": "The capital of Belgium is Brussels.", "facts": [["Belgium", "capital", "Brussels"]]}
+{"doc": "long.md", "text": "```bash", "facts": []}
+{"doc": "long.md", "text": "./loom query --store ./s --entity Lyon --attr population", "facts": []}
+{"doc": "long.md", "text": "```", "facts": []}
+{"doc": "long.md", "text": "https://example.org/long/three", "facts": []}
+{"doc": "long.md", "text": "The landlord never answered the letter.", "facts": []}
+{"doc": "long.md", "text": "Was the room booked for two nights?", "facts": []}
+{"doc": "long.md", "text": "The figures are possibly out of date.", "facts": []}
+{"doc": "long.md", "text": "It was reported that the bridge closed in 1998.", "facts": []}
+{"doc": "long.md", "text": "| Room | Nights |", "facts": []}

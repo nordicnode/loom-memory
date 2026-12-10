@@ -3,6 +3,33 @@
 Newest first. Each entry names what changed for a user of the CLI, the MCP
 server or the web UI.
 
+## Round 14 — document corpus, binary name index, compact dry run
+
+- `./loom bench-docs --json` runs the labelled document corpus
+  (`benchmark/docs_corpus.jsonl`, 229 lines over 9 documents) through the prose
+  extractor and reports lines, documents, recall, precision, false facts and
+  coverage. Measured: recall 1.00, precision 1.00, 0 false facts, 0.012 s.
+- `ingest-text` reads a markdown document as a document: a heading, a code
+  fence and its body, a table row and a line that carries a URL are skipped and
+  counted in `extract.skipped_blocks` (with a breakdown in `skipped_kinds`); a
+  bullet or numbered item is read without its marker. Nothing is lost silently.
+- A store above 20,000 names keeps its entity names in `names.idx` and its
+  value vocabulary in `values.idx`, both binary CSR, instead of the JSON name
+  list, and does not build the token/trigram linker. At 200k facts the store is
+  72.59 total bytes per fact (was 184.69) and a cold exact query answers in
+  0.090 s (was 0.22 s). The index files are byte-identical for the same store,
+  and an older store builds them on its first open and says so in `stats`
+  (`name_index.rebuilt_on_open`).
+- `loom compact --dry-run` reports `bytes_before`, `bytes_after` and
+  `dropped_roots` from a real rebuild and changes nothing on disk.
+- The MCP server gains `loom_compact` (`store_path`, `keep_roots`, `dry_run`),
+  18 tools in all, with the same result as the CLI.
+- `loom stats` reports `roots`, `oldest_root_ts` and `name_index`.
+- A company name with a plural verb is no longer misread: `Barnes and Noble are
+  headquartered in New York` and `Procter and Gamble are headquartered in
+  Cincinnati` store their fact as one entity, while `Lyon and Nice are in
+  France` still expands to two places.
+
 ## Round 13 — lists without a comma, and compaction
 
 - A subject list without a comma now expands when the verb is plural: `Lyon

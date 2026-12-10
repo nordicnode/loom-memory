@@ -16,6 +16,8 @@ Examples:
   ./loom update --store /tmp/opencode/store --entity "Ada Lovelace" --attr employer --value "Analytical Engines Ltd"
   ./loom update-batch --store /tmp/opencode/store --csv changes.csv      # many updates, one process
   ./loom compact --store /tmp/opencode/store --keep-roots 1             # drop old versions
+  ./loom compact --store /tmp/opencode/store --dry-run                  # measure, change nothing
+  ./loom bench-docs --json            # recall/precision on benchmark/docs_corpus.jsonl
   ./loom stats --store /tmp/opencode/store
   ./loom stores --root /tmp/opencode
   ./loom mcp            # run the MCP server on stdio
@@ -25,19 +27,78 @@ All commands print a single JSON object (or array for demo) to stdout.
 Input/usage errors print {"error": "..."} and exit 2. Abstentions are
 successful answers: {"answered": false, "how": "ambiguous"|"abstain"}.
 """
-import argparse, json, os, subprocess, sys
+import json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import loom_core
-import loom_schema
+import fastidx
 from linkutil import find_entity, load_persisted_linker
+
+
+class _LazyModule:
+    """Import a module on first use.
+
+    loom_core (and loom_schema behind it) imports numpy, which costs about
+    0.2 s of every process start. A cold exact query is answered from the
+    binary index files instead, so the import must not happen before that
+    attempt (round-14 review: 0.22 s cold query at 200k names).
+    """
+
+    def __init__(self, name):
+        self._name = name
+        self._module = None
+
+    def __getattr__(self, attr):
+        if self._module is None:
+            import importlib
+            self._module = importlib.import_module(self._name)
+        return getattr(self._module, attr)
+
+
+loom_core = _LazyModule("loom_core")
+loom_schema = _LazyModule("loom_schema")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-class JsonParser(argparse.ArgumentParser):
-    def error(self, message):
-        print(json.dumps({"error": message}))
-        raise SystemExit(2)
+_FAST_FLAGS = ("--store", "--entity", "--attr", "--root")
+
+
+def _fast_query(argv):
+    """Answer a plain `query` before argparse and numpy are imported.
+
+    -> (result, pretty) or None. Only the exact shape a cold exact query needs
+    is accepted: anything else (a reverse lookup, an entity summary, a flag
+    this does not know, a missing value) falls through to the normal command,
+    so the parser still owns usage errors (round-14 review).
+    """
+    i, pretty = 0, False
+    while i < len(argv) and argv[i] == "--pretty":
+        pretty, i = True, i + 1
+    if i >= len(argv) or argv[i] != "query":
+        return None
+    opts, rest, j = {}, argv[i + 1:], 0
+    while j < len(rest):
+        tok = rest[j]
+        if tok == "--pretty":
+            pretty, j = True, j + 1
+            continue
+        name, eq, val = tok.partition("=")
+        if name in _FAST_FLAGS:
+            if eq:
+                opts[name[2:]], j = val, j + 1
+            elif j + 1 < len(rest):
+                opts[name[2:]], j = rest[j + 1], j + 2
+            else:
+                return None
+            continue
+        return None
+    if not (opts.get("store") and opts.get("entity") and opts.get("attr")):
+        return None
+    try:
+        root = int(opts["root"]) if "root" in opts else None
+    except ValueError:
+        return None
+    res = fastidx.try_query(opts["store"], opts["entity"], opts["attr"], root_index=root)
+    return None if res is None else (res, pretty)
 
 
 def emit(obj, pretty=False, code=0):
@@ -70,6 +131,9 @@ def cmd_query(args):
     if not args.attr:
         # "tell me everything about X" is the first command an agent reaches for
         return emit(loom_core.entity_summary(args.store, args.entity, root_index=args.root), args.pretty)
+    fast = fastidx.try_query(args.store, args.entity, args.attr, root_index=args.root)
+    if fast is not None:
+        return emit(fast, args.pretty)
     return emit(loom_core.query_entity(args.store, args.entity, args.attr, root_index=args.root), args.pretty)
 
 
@@ -143,7 +207,13 @@ def cmd_stats(args):
 
 
 def cmd_compact(args):
-    return emit(loom_core.compact_store(args.store, keep_roots=args.keep_roots), args.pretty)
+    return emit(loom_core.compact_store(args.store, keep_roots=args.keep_roots,
+                                        dry_run=args.dry_run), args.pretty)
+
+
+def cmd_bench_docs(args):
+    import bench_docs
+    return emit(bench_docs.run(args.corpus), args.pretty)
 
 
 def cmd_stores(args):
@@ -216,6 +286,7 @@ def _repo_script(name):
 
 
 def cmd_bench(args):
+    import subprocess
     bench = _repo_script("bench.py")
     cmd = [sys.executable, bench]
     if args.quick:
@@ -224,6 +295,7 @@ def cmd_bench(args):
 
 
 def cmd_test(args):
+    import subprocess
     t = _repo_script("test_loom.py")
     return subprocess.run([sys.executable, t]).returncode
 
@@ -239,6 +311,17 @@ def cmd_mcp(args):
 
 
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    hit = _fast_query(argv)
+    if hit is not None:
+        return emit(hit[0], hit[1])
+    import argparse
+
+    class JsonParser(argparse.ArgumentParser):
+        def error(self, message):
+            print(json.dumps({"error": message}))
+            raise SystemExit(2)
+
     p = JsonParser(prog="loom", description="LOOM: compiled lattice memory for LLM facts (JSON in/out)")
     p.add_argument("--pretty", action="store_true", help="indent JSON output")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -335,7 +418,15 @@ def main(argv=None):
     pco.add_argument("--store", required=True)
     pco.add_argument("--keep-roots", type=int, default=1,
                      help="how many versions to keep, newest last (default 1)")
+    pco.add_argument("--dry-run", action="store_true",
+                     help="report the sizes and the roots, change nothing")
     pco.set_defaults(fn=cmd_compact)
+
+    pbd = sub.add_parser("bench-docs", help="document-corpus benchmark: recall, precision, false facts")
+    pbd.add_argument("--json", action="store_true", help="print the numbers as JSON (default)")
+    pbd.add_argument("--corpus", default=None,
+                     help="corpus file (default benchmark/docs_corpus.jsonl)")
+    pbd.set_defaults(fn=cmd_bench_docs)
 
     pst = sub.add_parser("stores", help="list LOOM stores under a root directory")
     pst.add_argument("--root", required=True)

@@ -51,8 +51,9 @@ r = c.call("ping")
 check("ping", r["result"] == {})
 r = c.call("tools/list")
 names = [t["name"] for t in r["result"]["tools"]]
-check("tools/list has 17 loom tools",
-      len(names) == 17 and "loom_query_text" in names and "loom_merge" in names
+check("tools/list has 18 loom tools",
+      len(names) == 18 and "loom_query_text" in names and "loom_merge" in names
+      and "loom_compact" in names
       and "loom_add_entity" in names
       and {"loom_alias", "loom_aliases", "loom_explain", "loom_query_texts",
            "loom_who", "loom_update_batch"} <= set(names))
