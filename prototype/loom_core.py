@@ -318,6 +318,7 @@ def _persons_from_csv(csv_path):
     skipped = 0
     if "personLabel" in fields:
         for r in rows:
+
             label = str(r.get("personLabel") or "").strip()
             if not label:
                 skipped += 1
@@ -596,10 +597,24 @@ def _place_and_year(raw):
 
 def _clean_value(v):
     v = v.strip().strip(",")
+    # Round 6: a question mark is punctuation, never part of a value.
+    v = re.sub(r"[?!]+\s*$", "", v).strip()
     v = re.split(r"\s+in\s+\d{4}\b.*$", v)[0]
     v = re.split(r"\s+since\s+\d{4}\b.*$", v)[0]
     v = re.split(r",?\s+and\s+(?:previously|formerly|later)\b.*$", v)[0]
     return v.strip().rstrip(",").strip()
+
+
+# Round 6: a negated sentence is not a fact. "Ada Lovelace did not work at
+# Google" must never become employer=Google, so the sentence is skipped and
+# counted (`negations`) instead of stored. A negative claim has no stored
+# representation, so skipping it is the honest answer.
+_NEGATION_RE = re.compile(r"(?:n't\b|\bnot\b|\bnever\b|\bno\s+longer\b|\bneither\b|\bnor\b)",
+                          re.IGNORECASE)
+
+
+def _is_negated(sentence):
+    return bool(_NEGATION_RE.search(sentence))
 
 
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
@@ -615,8 +630,8 @@ def _match_sentence(sentence):
     both a place and a year also gives two rows (round-5 review).
     A trailing period is optional (pasted notes often omit it)."""
     s = sentence.strip().rstrip(".")
-    if not s:
-        return None
+    if not s or s.endswith("?"):
+        return None  # a question is not a fact (round-6 review)
     for pat, attr in TEXT_PATTERNS:
         m = re.match(pat, s)
         if not m:
@@ -671,8 +686,13 @@ def extract_text_facts(text):
     `unmatched_lines`: the line number and text of every line that produced
     no fact, so a user can fix that line instead of guessing why it vanished.
     An `entity | attribute | value` line is taken as a literal triple.
+
+    A question line and a negated sentence never become a fact (round-6
+    review): both are skipped, counted in `questions` / `negations` and
+    listed in `unmatched_lines` with a `reason`, so nothing is silent.
     """
     rows, matched = [], 0
+    questions = negations = skipped_nonfacts = 0
     lines = []
     for lineno, raw in enumerate(text.splitlines(), start=1):
         ln = raw.strip()
@@ -689,7 +709,19 @@ def extract_text_facts(text):
             unmatched_lines.append({"line": lineno, "text": ln})
             continue
         hit = False
+        only_skipped, skipped_kind = True, None
         for sentence in _SENTENCE_SPLIT.split(ln):
+            if not sentence.strip():
+                continue
+            if sentence.strip().endswith("?"):
+                questions += 1
+                skipped_kind = "question"
+                continue
+            if _is_negated(sentence):
+                negations += 1
+                skipped_kind = "negation"
+                continue
+            only_skipped = False
             got = _match_sentence(sentence)
             if got:
                 for ent, a, v in got:
@@ -697,11 +729,16 @@ def extract_text_facts(text):
                 hit = True
         if hit:
             matched += 1
-        else:
-            unmatched_lines.append({"line": lineno, "text": ln})
+            continue
+        entry = {"line": lineno, "text": ln}
+        if only_skipped and skipped_kind:
+            entry["reason"] = skipped_kind
+            skipped_nonfacts += 1
+        unmatched_lines.append(entry)
     shown = unmatched_lines[:MAX_REPORTED_UNMATCHED]
     stats = {"lines": len(lines), "matched": matched, "unmatched": len(lines) - matched,
-             "facts": len(rows), "unmatched_lines": shown}
+             "facts": len(rows), "questions": questions, "negations": negations,
+             "skipped_nonfacts": skipped_nonfacts, "unmatched_lines": shown}
     if len(unmatched_lines) > len(shown):
         stats["unmatched_lines_truncated"] = True
     return rows, stats
@@ -710,6 +747,12 @@ def extract_text_facts(text):
 def ingest_text_content(text, store):
     rows, stats = extract_text_facts(text)
     if not rows:
+        if stats["lines"] and stats["skipped_nonfacts"] == stats["lines"]:
+            # every line is a question or a negative claim: the extractor read
+            # the input and found nothing to store. That is not a failure.
+            return {"ok": True, "store": store, "extract": stats, "triples_csv": None,
+                    "persons": 0, "facts": 0,
+                    "note": "no facts stored: every line is a question or a negative claim"}
         raise ValueError("no facts matched the built-in patterns "
                          f"(lines={stats['lines']}, unmatched={stats['unmatched']}); "
                          "use CSV triples ingest for arbitrary facts")
