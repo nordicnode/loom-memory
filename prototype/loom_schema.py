@@ -1,13 +1,16 @@
-"""Round-7 schema helpers for LOOM: attribute aliases, unknown-attribute
-suggestions, the history of one fact and batch questions.
+"""Schema helpers for LOOM: attribute aliases, unknown-attribute suggestions,
+the history of one fact, batch questions and the reverse lookup (which
+entities hold a value).
 
 They live here so `loom_core.py` stays the lattice and store core. The
 functions reach into loom_core lazily (`_core()`), because loom_core imports
 this module at load time and a top-level import back would be a cycle.
 """
-import difflib, json, os
+import difflib, json, os, re
 
 import numpy as np
+
+from linkutil import normalize
 
 
 def _core():
@@ -118,6 +121,148 @@ def suggestions(man, attr, aliases=None, limit=6):
         if canon in canonical and canon not in out:
             out.append(canon)
     return out[:limit]
+
+
+def _vocab_codes(entry, man, attr, value):
+    """Stored codes for a written value, or [] when the value is not stored.
+
+    The normalize() -> codes map is built once per store version and cached
+    on the store entry, so a reverse lookup never re-scans the value list.
+    """
+    target = normalize(str(value).strip())
+    if not target:
+        return []
+    if attr == "dob":
+        try:
+            return [int(str(value).strip()) + int(man.get("dob_offset", 0))]
+        except (TypeError, ValueError):
+            return []
+    index = entry.setdefault("vocab_index", {})
+    m = index.get(attr)
+    if m is None:
+        m = {}
+        for i, v in enumerate(man["vocab"].get(attr, [])):
+            m.setdefault(normalize(str(v)), []).append(i)
+        index[attr] = m
+    return m.get(target, [])
+
+
+def reverse_lookup(store, attribute, value, root_index=None):
+    """Entities that hold one value: the answer to "who has employer = Google".
+
+    One batched walk over the attribute column (one key per entity), so the
+    cost grows with the entity count and not with a value scan. The value
+    match uses normalize(), the same rule as entity and attribute matching
+    (round-8 review: an agent also asks the question backwards).
+    """
+    core = _core()
+    entry = core._cached_entry(store)
+    man, lat, linker = entry["man"], entry["lat"], entry["linker"]
+    aliases = entry["aliases"]
+    out = {"answered": False, "attribute": attribute, "value": value, "entities": []}
+    try:
+        attr = core._canonical_attr(man, attribute, aliases)
+    except ValueError:
+        out["how"] = "unknown-attribute"
+        out["available"] = list(man["attrs"])
+        out["suggestions"] = suggestions(man, attribute, aliases)
+        return out
+    out["attribute"] = attr
+    codes = _vocab_codes(entry, man, attr, value)
+    n = int(man.get("n_persons", 0) or 0)
+    if not codes or n <= 0:
+        out["how"] = "missing-value"
+        return out
+    ai = man["attrs"].index(attr)
+    ent_bits = int(man["ent_bits"])
+    keys = ((np.uint64(ai) << np.uint64(ent_bits))
+            | np.arange(n, dtype=np.uint64))
+    if root_index is None:
+        vals = np.atleast_1d(lat.get_batch(keys))
+    else:
+        root_id = core._resolve_root(man, lat, root_index)
+        vals = np.fromiter((lat.get_at_root(root_id, int(k)) for k in keys),
+                           dtype=np.int32, count=n)
+    hit = np.isin(np.asarray(vals), np.array(codes, dtype=np.int32))
+    names = sorted(linker.names[int(i)] for i in np.nonzero(hit)[0])
+    out["value"] = core.decode_value(man, attr, codes[0]) or value
+    if not names:
+        out["how"] = "missing-value"
+        return out
+    out["answered"] = True
+    out["how"] = "reverse"
+    out["entities"] = names
+    out["count"] = len(names)
+    return out
+
+
+# Round 8: an agent also asks the question backwards. These forms name an
+# attribute and a value; the answer is the list of entities.
+_REVERSE_PATTERNS = [
+    (r"^who\s+(?:works?|worked|is working|was working|has worked|is employed|was employed"
+     r"|are employed|were employed)\s+(?:at|for|by|in)\s+(?P<v>.+?)$", ["employer"]),
+    (r"^who\s+(?:is|was|are|were)\s+(?:the\s+)?(?:ceo|cto|cfo|coo|founder|co-founder"
+     r"|president|chairman|chairwoman|director|head)\s+of\s+(?P<v>.+?)$", ["employer"]),
+    (r"^who\s+(?:founded|designed|wrote|authored|created)\s+(?P<v>.+?)$",
+     ["founded", "designer", "author"]),
+    (r"^who\s+has\s+(?P<a>[A-Za-z_][\w-]*)\s*=\s*(?P<v>.+?)$", None),
+    (r"^which\s+(?:[a-z]+\s+)?(?:is|are|were|was)\s+(?:located\s+in|situated\s+in|in)\s+(?P<v>.+?)$",
+     ["country", "located_in"]),
+]
+
+
+def reverse_from_question(store, question, root_index=None):
+    """Reverse answer for a "who has Y = Z" question, or None when the form
+    is not a reverse question (then the normal entity lookup decides)."""
+    q = question.strip()
+    for pat, attrs in _REVERSE_PATTERNS:
+        m = re.match(pat, q, re.IGNORECASE)
+        if not m:
+            continue
+        value = re.sub(r"[?!]+\s*$", "", m.group("v").strip().strip("\"'")).strip()
+        if not value:
+            continue
+        candidates = [m.group("a")] if attrs is None else attrs
+        for cand in candidates:
+            r = reverse_lookup(store, cand, value, root_index=root_index)
+            if r.get("entities"):
+                r["question"] = question
+                return r
+        r = reverse_lookup(store, candidates[0], value, root_index=root_index)
+        r["question"] = question
+        return r
+    return None
+
+
+def entity_facts(entry, ent, root_index):
+    """Every stored fact for one entity index, as ({attribute: value}, root)."""
+    core = _core()
+    man, lat = entry["man"], entry["lat"]
+    root_id = core._resolve_root(man, lat, root_index)
+    facts = {}
+    for a in man["attrs"]:
+        v = core.do_lookup(man, lat, ent, a, root_id=root_id)
+        if v is not None:
+            facts[a] = v
+    return facts, root_id
+
+
+def entity_summary(store, entity, root_index=None):
+    """Every stored fact for one entity: what "tell me about X" answers.
+
+    This is what `loom query --entity X` returns with no --attr (round-8
+    review: it is the first command an agent reaches for).
+    """
+    core = _core()
+    entry = core._cached_entry(store)
+    linker = entry["linker"]
+    ent, how = linker.exact_only(entity)  # typed path: NEVER fuzzy
+    if ent is None:
+        return {"answered": False, "how": how, "entity": entity}
+    facts, _ = entity_facts(entry, ent, root_index)
+    name = linker.names[ent]
+    return {"answered": bool(facts), "how": "summary" if facts else "no-facts",
+            "link_how": how, "entity": name, "facts": facts}
 
 
 def facts_by_attribute(man, lat):
