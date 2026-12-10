@@ -421,12 +421,17 @@ def explain_fact(store, entity, attr, root_index=None):
     roots = man.get("roots") or [lat.root]
     first = core.do_lookup(man, lat, ent, attr, root_id=int(roots[0]))
     if first is not None:
-        # the root-0 snapshot is the ingest value; the ingest event has the time
-        ingest_ts = next((ev.get("ts") for ev in entry["provenance"]
-                          if ev.get("op") == "ingest"), None)
-        history.append({"op": "ingest", "value": first, "root_index": 0, "ts": ingest_ts})
+        # the root-0 snapshot is the ingest value; the ingest event has the
+        # time and the extractor that proposed the facts (round 15)
+        ingest_ev = next((ev for ev in entry["provenance"]
+                          if ev.get("op") == "ingest"), {})
+        item = {"op": "ingest", "value": first, "root_index": 0,
+                "ts": ingest_ev.get("ts")}
+        if ingest_ev.get("extractor"):
+            item["extractor"] = ingest_ev["extractor"]
+        history.append(item)
     for ev in entry["provenance"]:
-        if ev.get("op") not in ("update", "delete", "merge"):
+        if ev.get("op") not in ("update", "delete", "merge", "conflict"):
             continue
         if ev.get("entity") != name or ev.get("attribute") != attr:
             continue
@@ -434,6 +439,11 @@ def explain_fact(store, entity, attr, root_index=None):
                 "root_index": ev.get("root_index"), "ts": ev.get("ts")}
         if "previous_value" in ev:
             item["previous_value"] = ev.get("previous_value")
+        # round 15: one extractor per version, and both values of a conflict
+        if ev.get("extractor"):
+            item["extractor"] = ev["extractor"]
+        if ev.get("values"):
+            item["values"] = list(ev["values"])
         history.append(item)
     history.sort(key=lambda h: h.get("root_index") if h.get("root_index") is not None else 0)
     out["history"] = history

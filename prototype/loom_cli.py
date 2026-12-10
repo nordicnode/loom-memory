@@ -17,6 +17,8 @@ Examples:
   ./loom update-batch --store /tmp/opencode/store --csv changes.csv      # many updates, one process
   ./loom compact --store /tmp/opencode/store --keep-roots 1             # drop old versions
   ./loom compact --store /tmp/opencode/store --dry-run                  # measure, change nothing
+  ./loom extractors         # which parsers exist and which are installed
+  ./loom ingest-triples --text src.txt --candidates facts.json --store /tmp/opencode/s2
   ./loom bench-docs --json            # recall/precision on benchmark/docs_corpus.jsonl
   ./loom stats --store /tmp/opencode/store
   ./loom stores --root /tmp/opencode
@@ -107,7 +109,8 @@ def emit(obj, pretty=False, code=0):
 
 
 def cmd_ingest(args):
-    result = loom_core.ingest_csv(args.csv, args.store, args.max_persons)
+    result = loom_core.ingest_csv(args.csv, args.store, args.max_persons,
+                                  extractor=args.extractor)
     if getattr(args, "quiet", False):
         return 0
     return emit(result, args.pretty)
@@ -115,7 +118,20 @@ def cmd_ingest(args):
 
 def cmd_ingest_text(args):
     return emit(loom_core.ingest_text(args.text, args.store,
-                                      resolve_pronouns=args.resolve_pronouns), args.pretty)
+                                      resolve_pronouns=args.resolve_pronouns,
+                                      extractor=args.extractor), args.pretty)
+
+
+def cmd_ingest_triples(args):
+    return emit(loom_core.ingest_triples(args.text, args.candidates, args.store,
+                                         create_attribute=args.create_attribute,
+                                         extractor=args.extractor,
+                                         min_confidence=args.min_confidence), args.pretty)
+
+
+def cmd_extractors(args):
+    import extractors
+    return emit(extractors.describe(), args.pretty)
 
 
 def cmd_query(args):
@@ -213,7 +229,7 @@ def cmd_compact(args):
 
 def cmd_bench_docs(args):
     import bench_docs
-    return emit(bench_docs.run(args.corpus), args.pretty)
+    return emit(bench_docs.run(args.corpus, extractor=args.extractor), args.pretty)
 
 
 def cmd_stores(args):
@@ -329,6 +345,8 @@ def main(argv=None):
     pi = sub.add_parser("ingest", help="compile a CSV into a LOOM store")
     pi.add_argument("--csv", required=True); pi.add_argument("--store", required=True)
     pi.add_argument("--max-persons", type=int, default=None)
+    pi.add_argument("--extractor", default="grammar",
+                    help="extractor that proposed the facts (default grammar)")
     pi.set_defaults(fn=cmd_ingest)
 
     pit = sub.add_parser("ingest-text", help="extract facts from simple prose/triple lines, then ingest")
@@ -336,7 +354,26 @@ def main(argv=None):
     pit.add_argument("--resolve-pronouns", action="store_true",
                      help="attach he/she/they/it to the one subject of the sentence before it "
                           "in the same paragraph (off by default)")
+    pit.add_argument("--extractor", default="grammar",
+                     help="which extractor reads the text (default grammar; see `loom extractors`)")
     pit.set_defaults(fn=cmd_ingest_text)
+
+    pie = sub.add_parser("extractors", help="list the extractors and say which are installed")
+    pie.set_defaults(fn=cmd_extractors)
+
+    ptp = sub.add_parser("ingest-triples",
+                         help="store proposed facts only when the source text proves them")
+    ptp.add_argument("--text", required=True, help="the source text the quotes come from")
+    ptp.add_argument("--candidates", required=True,
+                     help="JSON array of {entity, attribute, value, quote, confidence?}")
+    ptp.add_argument("--store", required=True)
+    ptp.add_argument("--create-attribute", action="store_true",
+                     help="add an attribute the store does not know instead of rejecting it")
+    ptp.add_argument("--extractor", default="grammar",
+                     help="extractor that proposed the candidates (default grammar)")
+    ptp.add_argument("--min-confidence", type=float, default=0.6,
+                     help="reject a candidate below this confidence (default 0.6)")
+    ptp.set_defaults(fn=cmd_ingest_triples)
 
     pq = sub.add_parser("query", help="lookup by entity+attribute, by entity alone, or by value (reverse)")
     pq.add_argument("--store", required=True)
@@ -426,6 +463,8 @@ def main(argv=None):
     pbd.add_argument("--json", action="store_true", help="print the numbers as JSON (default)")
     pbd.add_argument("--corpus", default=None,
                      help="corpus file (default benchmark/docs_corpus.jsonl)")
+    pbd.add_argument("--extractor", default="grammar",
+                     help="extractor to measure (default grammar)")
     pbd.set_defaults(fn=cmd_bench_docs)
 
     pst = sub.add_parser("stores", help="list LOOM stores under a root directory")

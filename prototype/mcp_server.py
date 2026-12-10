@@ -107,10 +107,12 @@ TOOLS = {
         "triples (entity,attribute,value), with or without a header row. "
         "Returns ingest summary.",
         _schema({"csv_path": _str(), "store_path": _str(),
-                 "max_persons": {"type": "integer"}}, ["csv_path", "store_path"]),
+                 "max_persons": {"type": "integer"},
+                 "extractor": _str({"description": "extractor that proposed the facts (default grammar)"})},
+                ["csv_path", "store_path"]),
         lambda a: loom_core.ingest_csv(
             check_path(a["csv_path"], "csv_path"), check_path(a["store_path"], "store_path"),
-            a.get("max_persons")),
+            a.get("max_persons"), extractor=a.get("extractor") or "grammar"),
     ),
     "loom_ingest_text": (
         "Extract facts from simple prose lines (born in / works at / employed by / "
@@ -120,11 +122,13 @@ TOOLS = {
         "sentence before it in the same paragraph (off by default).",
         _schema({"text_path": _str(), "store_path": _str(),
                  "resolve_pronouns": {"type": "boolean",
-                                     "description": "resolve he/she/they/it to the prior sentence's subject"}},
+                                     "description": "resolve he/she/they/it to the prior sentence's subject"},
+                 "extractor": _str({"description": "extractor that reads the text (default grammar)"})},
                 ["text_path", "store_path"]),
         lambda a: loom_core.ingest_text(
             check_path(a["text_path"], "text_path"), check_path(a["store_path"], "store_path"),
-            resolve_pronouns=bool(a.get("resolve_pronouns"))),
+            resolve_pronouns=bool(a.get("resolve_pronouns")),
+            extractor=a.get("extractor") or "grammar"),
     ),
     "loom_query": (
         "Look up a LOOM store. Give entity + attribute for \"what is X's Y\". "

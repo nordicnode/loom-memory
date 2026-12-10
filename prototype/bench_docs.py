@@ -21,6 +21,7 @@ import os
 import time
 from collections import defaultdict
 
+import extractors
 import loom_core
 
 CORPUS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -44,7 +45,16 @@ def _triples(rows):
     return out
 
 
-def run(path=None):
+def run(path=None, extractor="grammar"):
+    """Measure one extractor on the corpus, and report each stage it ran.
+
+    The result names the extractor and lists its stages, so a later cascade
+    (a local model for the lines the grammar missed, then an LLM) fits the same
+    shape without changing the numbers a caller already reads. This round has
+    one stage, the grammar, and its coverage is the number to move in round 16
+    (round-15 review).
+    """
+    ext = extractors.require(extractor)
     path = path or CORPUS
     t0 = time.time()
     if not os.path.exists(path):
@@ -60,7 +70,7 @@ def run(path=None):
         expected = {tuple(str(x) for x in t) for t in (item.get("facts") or [])}
         prepared, _skipped, _kinds = loom_core.document_lines(str(item.get("text") or ""))
         text = "\n".join(p[1] for p in prepared)
-        rows, _stats = loom_core.extract_text_facts(text) if text else ([], {})
+        rows, _stats = loom_core.extract_text_facts(text, extractor=ext.name) if text else ([], {})
         got = _triples(rows)
         exp_total += len(expected)
         got_total += len(got)
@@ -79,12 +89,17 @@ def run(path=None):
     recall = (sum(min(i["_hit"], i["_exp"]) / i["_exp"] for i in items if i["_exp"]) / with_facts
               if with_facts else 0.0)
     precision = (exp_total - missed_total) / got_total if got_total else 1.0
-    return {"ok": True, "corpus": path, "lines": lines, "documents": len(per_doc),
+    coverage = round(with_facts / lines, 4) if lines else 0.0
+    stages = [{"name": ext.name, "tier": ext.tier, "lines_matched": with_facts,
+               "lines": lines, "coverage": coverage}]
+    return {"ok": True, "corpus": path, "extractor": ext.name,
+            "extractor_version": extractors.label(ext.name),
+            "stages": stages, "lines": lines, "documents": len(per_doc),
             "lines_with_facts": with_facts,
             "expected_facts": exp_total, "stored_facts": got_total,
             "recall": round(recall, 4), "precision": round(precision, 4),
             "false_facts": false_total, "missed_facts": missed_total,
-            "coverage": round(with_facts / lines, 4) if lines else 0.0,
+            "coverage": coverage,
             "by_document": dict(sorted(per_doc.items())),
             "missed": missed, "false_examples": false_examples,
             "elapsed_s": round(time.time() - t0, 3)}

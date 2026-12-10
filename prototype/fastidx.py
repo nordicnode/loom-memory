@@ -444,7 +444,7 @@ def _latest_provenance(store, entity, attr):
                     continue
     chosen = None
     for ev in events:
-        if ev.get("op") not in ("update", "delete", "merge", "coref"):
+        if ev.get("op") not in ("update", "delete", "merge", "coref", "conflict"):
             continue
         if ev.get("entity") != entity or ev.get("attribute") != attr:
             continue
@@ -455,11 +455,18 @@ def _latest_provenance(store, entity, attr):
         if "coref" in chosen:
             out["coref"] = chosen.get("coref")
             out["antecedent"] = chosen.get("antecedent")
+        if chosen.get("extractor"):
+            out["extractor"] = chosen["extractor"]
+        if chosen.get("values"):
+            out["values"] = list(chosen["values"])
         return out
     for ev in reversed(events):
         if ev.get("op") == "ingest":
-            return {"ts": ev.get("ts"), "op": "ingest", "source": ev.get("source"),
-                    "confidence": ev.get("confidence"), "root_index": 0}
+            out = {"ts": ev.get("ts"), "op": "ingest", "source": ev.get("source"),
+                   "confidence": ev.get("confidence"), "root_index": 0}
+            if ev.get("extractor"):
+                out["extractor"] = ev["extractor"]
+            return out
     return None
 
 
