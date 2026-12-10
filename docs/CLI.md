@@ -6,9 +6,10 @@ indents the JSON before or after the subcommand.
 
 ```
 usage: loom [-h] [--pretty]
-            {ingest,ingest-text,query,query-text,alias,aliases,explain,update,
-             update-batch,merge,add-entity,add-attribute,delete,stats,compact,
-             stores,demo,bench,bench-docs,test,ui,mcp} ...
+            {ingest,ingest-text,extractors,ingest-triples,query,query-text,
+             alias,aliases,explain,update,update-batch,merge,add-entity,
+             add-attribute,delete,stats,compact,stores,demo,bench,bench-docs,
+             test,ui,mcp} ...
 ```
 
 `--store PATH` names the store directory. It is created when the command writes,
@@ -21,6 +22,8 @@ and must already exist for a read.
 | `loom demo` | ingest the bundled sample, answer three questions |
 | `loom ingest` | load a CSV of triples into a new or existing store |
 | `loom ingest-text` | extract facts from prose lines |
+| `loom extractors` | list the extractors and say which are installed |
+| `loom ingest-triples` | store proposed facts only when the source text proves them |
 | `loom query` | one exact fact, a reverse lookup, or a whole entity |
 | `loom query-text` | ask a question in prose, one or many |
 | `loom update` | change one fact, keep the old version |
@@ -62,6 +65,9 @@ Read a CSV of `entity,attribute,value` rows. A header row is optional.
 #  "bytes_per_fact": 6.9, "ambiguous_facts": 0, "skipped_rows": 0}
 ```
 
+`--extractor NAME` records which extractor proposed the facts in the write log
+(default `grammar`; see `loom extractors`).
+
 ## loom ingest-text
 
 Extract facts from prose, one statement per line. The result reports every line
@@ -79,6 +85,98 @@ sentence forms.
 
 Every extracted triple is also written to `<store>_extracted.csv`, so a caller
 can read the triples before they enter the store.
+
+`--extractor NAME` picks the extractor that reads the text (default `grammar`).
+The result names it in `extractor` and `extractor_version` (for example
+`grammar/15`), and the `extract` block carries the same two fields.
+
+## loom extractors
+
+List the extraction backends, which of them are installed, and which is the
+default.
+
+```bash
+./loom extractors
+# {"default": "grammar", "version": "15",
+#  "extractors": [{"name": "grammar", "tier": "grammar", "installed": true,
+#                  "default": true, "description": "..."},
+#                 {"name": "local", "tier": "model", "installed": false,
+#                  "default": false, "description": "...",
+#                  "install": "pip install loom-memory[extract]"},
+#                 {"name": "llm", "tier": "llm", "installed": false,
+#                  "default": false, "description": "...",
+#                  "install": "pip install loom-memory[llm]"}]}
+```
+
+Three tiers exist: the `grammar` patterns (installed, the default), a `local`
+model and an `llm`. Only `grammar` ships today. `--extractor NAME` is accepted by
+`ingest`, `ingest-text`, `ingest-triples` and `bench-docs`. A name that does not
+exist exits 2 and names the alternatives; a declared backend that is not
+installed exits 2 and says how to install it. There is no silent fallback.
+
+## loom ingest-triples
+
+The propose-then-prove path. An extractor proposes candidates, and each one is
+stored only when the source text proves it. See [PARSING.md](PARSING.md).
+
+```bash
+./loom ingest-triples --text source.txt --candidates facts.json --store ./s \
+                      [--create-attribute] [--extractor NAME] [--min-confidence 0.6]
+```
+
+| Flag | What it does |
+|---|---|
+| `--text PATH` | the source text the quotes come from |
+| `--candidates PATH` | JSON array of candidates |
+| `--store PATH` | the store to write (created on the first accepted fact) |
+| `--create-attribute` | add an attribute the store does not know |
+| `--extractor NAME` | which extractor proposed the candidates (default `grammar`) |
+| `--min-confidence F` | reject a candidate below this confidence (default `0.6`) |
+
+One candidate is one JSON object. The quote must be in the source text, and the
+entity and the value must appear inside that quote:
+
+```json
+[{"entity": "Marie Curie", "attribute": "birthplace", "value": "Warsaw",
+  "quote": "Marie Curie was born in Warsaw.", "confidence": 0.9}]
+```
+
+```bash
+./loom ingest-triples --text source.txt --candidates facts.json --store ./s
+# {"ok": true, "store": "./s", "extractor": "grammar",
+#  "extractor_version": "grammar/15", "candidates": 3, "accepted": 1,
+#  "stored": 1, "rejected": [{"index": 1, "reason": "quote-not-in-text",
+#  "detail": "quote is not in the source text: 'Marie Curie was born in Krakow.'"}],
+#  "rejected_count": 2}
+```
+
+A rejected candidate is listed with its index, a reason and a detail, and it is
+thrown away: it is never repaired and never reaches the store. The gate checks
+in this order, and the first rule that fails is the reason:
+
+| Reason | What it catches |
+|---|---|
+| `incomplete-candidate` | no entity, attribute, value or quote |
+| `quote-not-in-text` | the quote is not in the source (whitespace and case only) |
+| `entity-not-in-quote` | the entity text is not inside the quote |
+| `value-not-in-quote` | the value text is not inside the quote |
+| `negated` | the quote denies the fact ("is not", "never", "no longer") |
+| `hedged` | the quote hedges ("reportedly", "perhaps", "possibly") |
+| `question` | the quote ends with `?` |
+| `pronoun` | the quote starts with a bare pronoun ("She worked for ...") |
+| `unknown-attribute` | the relation is unknown; the detail lists the closest ones |
+| `low-confidence` | confidence below `--min-confidence` |
+
+A store that does not exist yet is checked against the relations the grammar can
+produce, so `birthplace` is accepted for a new store and `mascot` is not.
+
+Two proven values for one fact never overwrite each other. The fact is marked
+multi-valued, both values stay in the write log, and a query answers
+`{"answered": false, "how": "ambiguous", "multi_valued": true}`.
+
+Every fact records the extractor that proposed it (`grammar/15`). `loom stats`
+counts live facts per extractor in `by_extractor`, and `loom explain` shows the
+extractor of each version.
 
 ## loom query
 
@@ -218,13 +316,15 @@ An unknown fact gives `"history": []` and exit 0.
 #  "store_bytes_total": 10680, "total_bytes_per_fact": 89.0,
 #  "ambiguous_facts": 0, "by_attribute": {"birthplace": 20, ...},
 #  "roots": 1, "oldest_root_ts": "...",
+#  "by_extractor": {"grammar/15": 120},
 #  "name_index": {"file": "persons.npz", "binary": false, "rebuilt_on_open": false}}
 ```
 
 `bytes_per_fact` is the lattice alone; `total_bytes_per_fact` counts every file
 in the store. `name_index.binary` is true when the store keeps its names in
 `names.idx` (above 20,000 names); `rebuilt_on_open` is true once, when an older
-store builds that index at its first open.
+store builds that index at its first open. `by_extractor` counts live facts per
+extractor version.
 
 ## loom compact
 
@@ -275,7 +375,10 @@ URL line, a question, a negation, a hedge or a pronoun subject).
 
 ```bash
 ./loom bench-docs --json
-# {"ok": true, "lines": 229, "documents": 9, "lines_with_facts": 133,
+# {"ok": true, "extractor": "grammar", "extractor_version": "grammar/15",
+#  "stages": [{"name": "grammar", "tier": "grammar", "lines_matched": 133,
+#              "lines": 229, "coverage": 0.5808}],
+#  "lines": 229, "documents": 9, "lines_with_facts": 133,
 #  "expected_facts": 190, "stored_facts": 190, "recall": 1.0,
 #  "precision": 1.0, "false_facts": 0, "missed_facts": 0,
 #  "coverage": 0.5808, "by_document": {"companies.md": 27, ...},
@@ -286,7 +389,12 @@ URL line, a question, a negation, a hedge or a pronoun subject).
 that state one), `precision` the share of the stored facts the corpus states,
 `false_facts` the facts stored where the corpus states none, and `coverage` the
 share of lines that state a fact. `--corpus PATH` reads another corpus of the
-same shape.
+same shape; `--extractor NAME` measures another extractor.
+
+`stages` reports each extractor in the order it ran, with the lines it matched
+and its own coverage. A cascade adds stages here: the grammar first, then a
+model for the lines the grammar missed. Round 15 runs one stage, and its
+coverage (0.5808) is the number a cascade has to move.
 
 ## loom test
 
