@@ -4,7 +4,7 @@ Every function returns a plain dict (JSON-serialisable) or raises
 ValueError/FileNotFoundError with a human-readable message. Abstention is
 a normal result: {"answered": False, "how": "ambiguous"|"abstain", ...}.
 """
-import csv, fcntl, json, math, os, re
+import csv, fcntl, json, math, os, re, shutil
 from datetime import datetime, timezone
 from collections import defaultdict
 from contextlib import contextmanager
@@ -635,20 +635,24 @@ MAX_REPORTED_UNMATCHED = 50
 _COREF_PRONOUNS = {"he", "she", "they", "it"}
 
 
-def _entity_candidates(raw):
+def _entity_candidates(raw, plural=None):
     """Every entity a subject names: "Lyon, Nice and Marseille" is three.
 
     A list in the subject expands, so a list never becomes one entity
-    (round-11 review). A single name, a name with an appositive ("Ada
-    Lovelace, a mathematician") and a name with no comma still give one
-    candidate, and a pronoun is never returned.
+    (round-11 review). A comma is a list by itself. Without a comma, "and"
+    separates names only when the sentence's verb is plural ("are", "were",
+    "have"): "Lyon and Nice are in France" is two places, while "Barnes and
+    Noble was founded in 1893" keeps one name (round-13 review). When the
+    agreement is unknown the name stays whole, so nothing is guessed.
     """
     raw = str(raw).strip().strip(",")
     if "," not in raw:
-        # Round 12: a list needs a comma. "Barnes and Noble" and "Procter and
-        # Gamble" are names, so "and" alone never splits a subject.
-        return [_clean_entity(raw)]
-    parts = [p.strip() for p in re.split(r",\s*(?:and\s+)?|\s+and\s+", raw) if p.strip()]
+        if plural is True and re.search(r"\s+and\s+", raw):
+            parts = [p.strip() for p in re.split(r"\s+and\s+", raw) if p.strip()]
+        else:
+            return [_clean_entity(raw)]
+    else:
+        parts = [p.strip() for p in re.split(r",\s*(?:and\s+)?|\s+and\s+", raw) if p.strip()]
     out = []
     for p in parts:
         cand = _clean_entity(p)
@@ -713,7 +717,18 @@ def _match_sentence(sentence, _depth=0):
         v = _clean_value(m.group("v"))
         if not v:
             continue
-        ents = [e for e in _entity_candidates(m.group("e"))
+        # Round 13: the verb tells a list from a name. A plural verb
+        # (are / were / have) after an "and" subject means several subjects;
+        # a singular verb (is / was / has) means one name. Look right after the
+        # subject first, then in the whole sentence, because a greedy subject
+        # capture can swallow the verb ("Paris and Lyon were founded in 1800").
+        plural = None
+        for text in (s[m.end("e"):], s):
+            vm = re.search(r"\b(are|were|have|is|was|has)\b", text)
+            if vm:
+                plural = vm.group(1) in {"are", "were", "have"}
+                break
+        ents = [e for e in _entity_candidates(m.group("e"), plural)
                 if e and e.lower() not in {"the", "a", "an"}]
         if not ents:
             continue
@@ -1454,3 +1469,118 @@ def list_stores(root):
             except Exception:
                 continue
     return {"root": root, "stores": out}
+
+
+def compact_store(store, keep_roots=1):
+    """Rewrite the store with only its newest `keep_roots` versions.
+
+    Every update adds a root and no root is ever removed, so a store that is
+    written to often keeps growing. Compaction rebuilds the store beside the
+    old one, keeps the newest versions (one by default), replays the writes of
+    each kept version, and swaps the new store in only when every step worked.
+    Answers do not change, tombstones stay dead, the alias map survives, and a
+    second run is a no-op (round-13 review).
+    """
+    try:
+        keep = int(keep_roots)
+    except (TypeError, ValueError):
+        raise ValueError(f"--keep-roots must be a whole number, got {keep_roots!r}")
+    if keep < 1:
+        raise ValueError("--keep-roots must be at least 1")
+    entry = _cached_entry(store)
+    man, lat = entry["man"], entry["lat"]
+    roots = list(man.get("roots") or [lat.root])
+    bytes_before = _store_total_bytes(store)
+    if len(roots) <= keep:
+        return {"ok": True, "bytes_before": bytes_before, "bytes_after": bytes_before,
+                "roots_before": len(roots), "roots_after": len(roots), "dropped_roots": 0}
+    names = _store_names(store, man)
+    attrs = list(man["attrs"])
+    first_kept = len(roots) - keep
+    # the newest version, as a plain map of (entity index, attribute) -> value
+    state = {}
+    for idx in range(len(names)):
+        for a in attrs:
+            v = do_lookup(man, lat, idx, a, root_id=roots[-1])
+            if v is not None:
+                state[(idx, a)] = v
+    name_to_idx = {}
+    for i, n in enumerate(names):
+        name_to_idx.setdefault(normalize(n), i)
+    writes = defaultdict(list)
+    for ev in _load_provenance(store):
+        if ev.get("op") not in ("update", "delete", "merge"):
+            continue
+        ri, ent, at = ev.get("root_index"), ev.get("entity"), ev.get("attribute")
+        if not isinstance(ri, int) or not ent or not at or at not in attrs:
+            continue
+        idx = name_to_idx.get(normalize(ent))
+        if idx is None:
+            continue
+        writes[ri].append((idx, at, ev.get("value"), ev.get("previous_value")))
+    # step back through the write log to the oldest kept version
+    for r in range(len(roots) - 1, first_kept, -1):
+        for idx, at, _v, prev in reversed(writes.get(r, [])):
+            if prev is None:
+                state.pop((idx, at), None)
+            else:
+                state[(idx, at)] = str(prev)
+    people = {}
+    for idx, name in enumerate(names):
+        e = {"name": name}
+        for a in attrs:
+            if (idx, a) in state:
+                e[a] = {state[(idx, a)]}
+        people[f"e{idx}"] = e
+    tmp = os.path.abspath(store).rstrip("/") + ".compacting"
+    old = tmp + ".old"
+    if os.path.exists(tmp):
+        shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        _build_store(people, attrs, tmp, None, source_csv=man.get("source_csv"),
+                     aliases=load_aliases(store))
+        for r in range(first_kept + 1, len(roots)):
+            for idx, at, v, _prev in writes.get(r, []):
+                if v is None:
+                    delete_fact(tmp, names[idx], at, source="compact")
+                else:
+                    update_fact(tmp, names[idx], at, str(v), source="compact")
+        man2, _lat2 = load_store(tmp)
+        tmp_roots = list(man2.get("roots") or [])
+        if len(tmp_roots) != keep:
+            raise ValueError(f"cannot compact {store}: the kept versions did not replay "
+                             f"({len(tmp_roots)} roots instead of {keep}); the store is unchanged")
+        kept_events = []
+        for ev in _load_provenance(store):
+            ri = ev.get("root_index")
+            if isinstance(ri, int):
+                if ri < first_kept:
+                    continue
+                ev = dict(ev)
+                ev["root_index"] = ri - first_kept
+            kept_events.append(ev)
+        with open(os.path.join(tmp, "provenance.jsonl"), "w", encoding="utf-8") as f:
+            for ev in kept_events:
+                f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+        alias_file = os.path.join(store, "aliases.json")
+        if os.path.exists(alias_file):
+            shutil.copyfile(alias_file, os.path.join(tmp, "aliases.json"))
+        with _store_lock(store):
+            target = os.path.abspath(store)
+            if os.path.exists(old):
+                shutil.rmtree(old, ignore_errors=True)
+            os.replace(target, old)
+            try:
+                os.replace(tmp, target)
+            except Exception:
+                os.replace(old, target)
+                raise
+            shutil.rmtree(old, ignore_errors=True)
+    except Exception:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    _invalidate_cache(store)
+    bytes_after = _store_total_bytes(store)
+    return {"ok": True, "store": store, "bytes_before": bytes_before,
+            "bytes_after": bytes_after, "roots_before": len(roots),
+            "roots_after": keep, "dropped_roots": len(roots) - keep}
