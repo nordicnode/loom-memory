@@ -5,26 +5,26 @@
  "queries": 3941,
  "systems": {
   "LOOM": {
-   "acc": 0.5277848261862471,
-   "lat_ms_p50": 0.27251243591308594,
-   "lat_ms_p99": 25.421094894409173,
+   "acc": 0.7759451915757422,
+   "lat_ms_p50": 0.2655982971191406,
+   "lat_ms_p99": 24.572658538818356,
    "by_kind": {
-    "exact": 0.5712,
-    "initial": 0.2857,
+    "exact": 0.9324,
+    "initial": 0.3848,
     "negation": 1.0,
-    "reversed": 0.5652,
-    "stated-lower": 0.5318,
-    "surname": 0.1016,
-    "typo": 0.4991,
+    "reversed": 0.9317,
+    "stated-lower": 0.896,
+    "surname": 0.1934,
+    "typo": 0.7951,
     "unknown-attr": 1.0,
     "unknown-entity": 1.0
    }
   },
   "BM25": {
-   "acc": 0.35397107333164174,
+   "acc": 0.3537173306267445,
    "by_kind": {
     "exact": 0.6192,
-    "initial": 0.1108,
+    "initial": 0.1079,
     "negation": 0.0,
     "reversed": 0.5839,
     "stated-lower": 0.6329,
@@ -35,9 +35,9 @@
    }
   },
   "SQLite-exact": {
-   "acc": 0.3397614818573966,
+   "acc": 0.3633595534128394,
    "by_kind": {
-    "exact": 0.5634,
+    "exact": 0.6238,
     "initial": 0.0,
     "negation": 0.6639,
     "reversed": 0.0,
@@ -49,15 +49,15 @@
    }
   },
   "SQLite-FTS5": {
-   "acc": 0.378076630296879,
+   "acc": 0.42400405988327833,
    "by_kind": {
-    "exact": 0.7258,
-    "initial": 0.1895,
+    "exact": 0.8155,
+    "initial": 0.2157,
     "negation": 0.0,
-    "reversed": 0.6832,
+    "reversed": 0.8012,
     "stated-lower": 0.0,
-    "surname": 0.1895,
-    "typo": 0.1575,
+    "surname": 0.2051,
+    "typo": 0.1708,
     "unknown-attr": 0.0905,
     "unknown-entity": 0.0
    }

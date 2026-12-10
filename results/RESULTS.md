@@ -173,16 +173,16 @@ keyboard-adjacent typos. Raw: `results/hard_eval.json`.
 
 | System | Overall acc | Exact-mention | Notes |
 |---|---|---|---|
-| LOOM | **0.528** | 0.571* | 100% on abstain-gold subsets; p50 0.26 ms in-process |
-| SQLite FTS5 | 0.378 | 0.726 | strong on exact names, no abstention |
+| LOOM | **0.776** | 0.932 | 100% on abstain-gold subsets; typo 0.795; p50 0.27 ms in-process |
+| SQLite FTS5 | 0.424 | 0.816 | strong on exact names, no abstention |
 | BM25 | 0.354 | 0.619 | typos collapse (0.084) |
-| SQLite exact-match | 0.340 | 0.563 | brittle to any mention variation |
+| SQLite exact-match | 0.363 | 0.624 | brittle to any mention variation |
 | Hashed embeddings | 0.142 | — | degrades at 200k scale |
 
-*The 0.528 run predates the attribute-router intent fix; a post-fix
-diagnostic on exact mentions measured 91% ok (547/600; failures mostly
-genuine duplicate-name ambiguity). LOOM store 41.5 MB vs SQLite 59.8 MB
-for the same facts. Fuzz suite (`prototype/fuzz_test.py`): malformed
+LOOM by kind: exact 0.932, reversed 0.932, stated-lower 0.896, typo 0.795,
+initial 0.385, surname 0.193 (most surnames are shared at 200k scale;
+ambiguity correctly abstains). LOOM store 41.5 MB vs SQLite 59.8 MB for
+the same facts. Fuzz suite (`prototype/fuzz_test.py`): malformed
 inputs, corrupt/truncated stores, and parallel updates all handled with
 JSON errors and no lost writes.
 
