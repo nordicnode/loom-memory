@@ -43,122 +43,77 @@ HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LOOM — exact compiled memory for LLMs</title>
+<title>LOOM — ask your facts</title>
 <style>
 :root{--bg:#0f1216;--panel:#171c22;--panel2:#1d242e;--line:#2a333f;--text:#e8edf2;--muted:#93a1b0;
---accent:#4da3ff;--green:#3fb97a;--amber:#e0a53c;--red:#e05c5c;--radius:14px}
+--accent:#4da3ff;--green:#3fb97a;--amber:#e0a53c;--red:#e05c5c;--radius:16px}
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--text)}
-header{padding:20px 28px 8px;display:flex;align-items:baseline;gap:16px;flex-wrap:wrap}
-h1{font-size:28px;margin:0;letter-spacing:.5px}h1 span{color:var(--accent)}
-.sub{color:var(--muted);font-size:14px}
-main{display:grid;grid-template-columns:360px 1fr;gap:18px;padding:16px 28px 32px;max-width:1280px;margin:0 auto}
-@media(max-width:900px){main{grid-template-columns:1fr}}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:18px;margin-bottom:18px}
-.card h2{font-size:15px;margin:0 0 12px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
-label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
-input,select,textarea{width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--text);
-border-radius:10px;padding:10px 12px;font-size:14px;font-family:inherit}
-textarea{min-height:120px;resize:vertical}
-button{background:var(--accent);color:#06121f;border:0;border-radius:10px;padding:10px 16px;font-weight:600;cursor:pointer;font-size:14px}
-button:hover{filter:brightness(1.12)}button.secondary{background:var(--panel2);color:var(--text);border:1px solid var(--line)}
-button.danger{background:transparent;color:var(--red);border:1px solid var(--red)}
-.row{display:flex;gap:10px;flex-wrap:wrap;align-items:end}.row>*{flex:1}.row>button{flex:0 0 auto}
-#askBox{display:flex;gap:10px}#askInput{flex:1;font-size:16px;padding:14px}
-.chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
-.chip{font-size:12px;padding:5px 10px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);color:var(--muted);cursor:pointer}
-.chip:hover{color:var(--text)}
-#answer{margin-top:16px}
-.big-value{font-size:30px;font-weight:700;line-height:1.2}
+.wrap{max-width:680px;margin:0 auto;padding:36px 20px 28px}
+h1{font-size:34px;margin:0;text-align:center}h1 span{color:var(--accent)}
+.tag{text-align:center;color:var(--muted);margin:8px 0 28px;font-size:15px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:20px;margin-bottom:16px}
+label{display:block;font-size:13px;color:var(--muted);margin:0 0 6px}
+input[type=text],textarea{width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--text);
+border-radius:12px;padding:12px 14px;font-size:16px;font-family:inherit}
+textarea{min-height:96px;resize:vertical;font-size:14px}
+button{background:var(--accent);color:#06121f;border:0;border-radius:12px;padding:12px 20px;font-weight:600;cursor:pointer;font-size:15px}
+button:hover{filter:brightness(1.12)}
+#askRow{display:flex;gap:10px}#askInput{flex:1}
+.example{margin-top:10px;font-size:13px;color:var(--muted);cursor:pointer}
+.example:hover{color:var(--text)}
+#answer{margin-top:18px;min-height:8px}
+.big-value{font-size:32px;font-weight:700;line-height:1.25}
 .answer-meta{color:var(--muted);margin-top:6px;font-size:14px}
-.badge{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;margin-left:8px;vertical-align:middle}
+.badge{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;margin-left:10px;vertical-align:middle}
 .badge.ok{background:#123324;color:var(--green)}.badge.warn{background:#33270f;color:var(--amber)}.badge.bad{background:#331818;color:var(--red)}
-.hidden{display:none}
 .msg{font-size:13px;margin-top:10px}.msg.err{color:var(--red)}.msg.ok{color:var(--green)}
-.store-chip{display:inline-block;margin:4px 6px 0 0;padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:var(--panel2);cursor:pointer;font-size:13px}
-.store-chip.active{border-color:var(--accent);color:var(--accent)}
-.hist-item{border-top:1px solid var(--line);padding:10px 0;font-size:14px}
-.hist-item .q{color:var(--muted)} .hist-item .a{font-weight:600}
-details{margin-top:10px}pre{background:var(--panel2);padding:12px;border-radius:10px;overflow:auto;font-size:12px}
-.stats{display:flex;gap:18px;flex-wrap:wrap}.stat b{display:block;font-size:20px}.stat span{color:var(--muted);font-size:12px}
-.tabs{display:flex;gap:8px;margin-bottom:8px}
-.tabs button{background:var(--panel2);color:var(--muted);border:1px solid var(--line)}
-.tabs button.on{color:var(--accent);border-color:var(--accent)}
-footer{color:var(--muted);font-size:12px;text-align:center;padding:0 20px 24px}
+.statsline{color:var(--muted);font-size:13px;margin-top:8px}
+.row{display:flex;gap:10px;align-items:center;margin-top:12px;flex-wrap:wrap}
+.filebtn{background:var(--panel2);color:var(--text);border:1px solid var(--line)}
+details{margin-top:12px}details summary{color:var(--muted);cursor:pointer;font-size:13px}
+pre{background:var(--panel2);padding:12px;border-radius:10px;overflow:auto;font-size:12px}
+footer{color:var(--muted);font-size:12px;text-align:center;padding-top:6px}
+.hidden{display:none}
 </style>
 </head>
 <body>
-<header><h1>LO<span>O</span>M</h1><div class="sub">Exact compiled memory for LLMs — ask, and get the stored answer or an honest abstention.</div></header>
-<main>
-<section>
+<div class="wrap">
+  <h1>LO<span>O</span>M</h1>
+  <div class="tag">Ask a question. Get the exact stored answer — or an honest “I don’t know”.</div>
+
   <div class="card">
-    <h2>Store</h2>
-    <label>Store path</label>
-    <input id="storePath" value="">
-    <div id="storeChips" style="margin-top:8px"></div>
-    <div class="stats" id="stats" style="margin-top:14px"></div>
-    <div id="storeMsg" class="msg"></div>
+    <label for="storePath">Your library (store folder)</label>
+    <input type="text" id="storePath" value="__DEFAULT_STORE__">
+    <div class="statsline" id="statsLine">add some facts below to create this library</div>
   </div>
 
   <div class="card">
-    <h2>Add documents</h2>
-    <div class="tabs">
-      <button type="button" data-tab="text" class="on">Paste text</button>
-      <button type="button" data-tab="csv">CSV facts</button>
+    <label for="askInput">Ask a question</label>
+    <div id="askRow">
+      <input type="text" id="askInput" placeholder="e.g. Who does Alan Turing work for?" autocomplete="off">
+      <button id="askBtn">Ask</button>
     </div>
-    <div id="tab-text">
-      <textarea id="docText" placeholder="Paste fact sentences, one per line, e.g.&#10;Marie Curie was born in Warsaw.&#10;Marie Curie works at Sorbonne University."></textarea>
-      <label>…or upload a .txt file <input type="file" id="docFile" accept=".txt,.md,text/*" style="padding:4px"></label>
-    </div>
-    <div id="tab-csv" class="hidden">
-      <textarea id="csvText" placeholder="entity,attribute,value&#10;Paris,capital,France&#10;Paris,population,2140000"></textarea>
-      <label>…or upload a .csv file <input type="file" id="csvFile" accept=".csv,text/csv" style="padding:4px"></label>
-    </div>
-    <label>New store path</label>
-    <input id="newStore" placeholder="/tmp/opencode/my-store">
-    <div style="margin-top:12px"><button id="ingestBtn">Ingest into store</button></div>
-    <div id="ingestMsg" class="msg"></div>
-  </div>
-
-  <div class="card">
-    <h2>Manage a fact</h2>
-    <label>Entity</label><input id="mgEntity" placeholder="Marie Curie">
-    <label>Attribute</label><select id="mgAttr"></select>
-    <label>Value (for update)</label><input id="mgValue" placeholder="New value">
-    <div class="row" style="margin-top:12px">
-      <button id="mgUpdate" class="secondary">Update</button>
-      <button id="mgDelete" class="danger">Delete fact</button>
-    </div>
-    <div id="mgMsg" class="msg"></div>
-  </div>
-</section>
-
-<section>
-  <div class="card">
-    <h2>Ask</h2>
-    <div id="askBox">
-      <input id="askInput" placeholder="Ask e.g. \u201cWhen was Marie Curie born?\u201d" autocomplete="off">
-      <button id="askBtn">Ask LOOM</button>
-    </div>
-    <div class="chips">
-      <span class="chip" data-q="Who does A. Charles Muller work for?">Wikidata demo: employer</span>
-      <span class="chip" data-q="When was A. Charles Muller born?">Wikidata demo: birth year</span>
-      <span class="chip" data-q="Who does Muller work for?">Ambiguous surname (should abstain)</span>
-    </div>
+    <div class="example" id="exampleQ">Try: “When was Marie Curie born?”</div>
     <div id="answer"></div>
   </div>
 
   <div class="card">
-    <h2>History</h2>
-    <div id="history"><div class="hist-item" style="color:var(--muted)">No questions yet in this session.</div></div>
+    <label for="docText">Add facts</label>
+    <textarea id="docText" placeholder="Paste fact sentences or CSV, one fact per line. Examples:&#10;Marie Curie was born in Warsaw.&#10;Marie Curie works at Sorbonne University.&#10;Paris,capital,France"></textarea>
+    <div class="row">
+      <button id="addBtn">Add facts</button>
+      <button id="fileBtn" class="filebtn" type="button">Choose a file…</button>
+      <input type="file" id="docFile" accept=".txt,.md,.csv,text/plain,text/csv" class="hidden">
+    </div>
+    <div id="addMsg" class="msg"></div>
   </div>
-</section>
-</main>
-<footer>LOOM UI · local server · exact lookups abstain instead of guessing · <a href="/api/health" style="color:var(--muted)">health</a></footer>
+
+  <footer>Missing facts show as abstentions, never guesses. · CLI &amp; MCP: <code>./loom</code> in the repo</footer>
+</div>
 
 <script>
 const $ = id => document.getElementById(id);
-const historyItems = [];
-let currentStore = "";
+let store = $("storePath").value.trim();
 
 async function api(path, body) {
   const opts = body ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)} : {};
@@ -167,119 +122,72 @@ async function api(path, body) {
   if (!r.ok || j.error) throw new Error(j.error || ("HTTP " + r.status));
   return j;
 }
-function setMsg(id, text, ok) { const el = $(id); el.textContent = text || ""; el.className = "msg" + (text ? (ok ? " ok" : " err") : ""); }
+function esc(s){ return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function setMsg(text, ok){ const el = $("addMsg"); el.textContent = text || ""; el.className = "msg" + (text ? (ok ? " ok" : " err") : ""); }
 
 async function loadStats() {
-  currentStore = $("storePath").value.trim();
-  if (!currentStore) return;
+  store = $("storePath").value.trim();
+  if (!store) { $("statsLine").textContent = "type a library path above"; return; }
   try {
-    const s = await api("/api/stats?store=" + encodeURIComponent(currentStore));
-    $("stats").innerHTML =
-      `<div class="stat"><b>${s.persons}</b><span>entities</span></div>` +
-      `<div class="stat"><b>${s.facts}</b><span>facts</span></div>` +
-      `<div class="stat"><b>${s.bytes_per_fact} B</b><span>per fact</span></div>` +
-      `<div class="stat"><b>${s.roots || 1}</b><span>versions</span></div>`;
-    const sel = $("mgAttr");
-    sel.innerHTML = s.attrs.map(a => `<option>${a}</option>`).join("");
-    setMsg("storeMsg", "", true);
-  } catch (e) { setMsg("storeMsg", e.message, false); }
+    const s = await api("/api/stats?store=" + encodeURIComponent(store));
+    $("statsLine").textContent = `${s.persons} entities · ${s.facts} facts`;
+  } catch (e) {
+    $("statsLine").textContent = "new library — add facts below to create it";
+  }
 }
 
-async function listStores() {
-  try {
-    const r = await api("/api/stores");
-    $("storeChips").innerHTML = r.stores.map(s =>
-      `<span class="store-chip${s.path===currentStore?' active':''}" data-p="${s.path}">${s.path.split('/').pop()} · ${s.facts} facts</span>`).join("")
-      || '<span style="color:var(--muted);font-size:13px">no stores yet — ingest one below</span>';
-    document.querySelectorAll(".store-chip").forEach(c => c.onclick = () => { $("storePath").value = c.dataset.p; loadStats(); });
-  } catch (e) { setMsg("storeMsg", e.message, false); }
-}
-
-function badgeFor(how, answered) {
-  if (!answered) return `<span class="badge bad">${how}</span>`;
-  if (how === "exact") return `<span class="badge ok">exact</span>`;
-  return `<span class="badge warn">${how}</span>`;
+function badge(how, answered) {
+  if (!answered) return `<span class="badge bad">${esc(how)}</span>`;
+  return `<span class="badge ${how === "exact" ? "ok" : "warn"}">${esc(how)}</span>`;
 }
 
 async function ask(qOverride) {
   const q = (qOverride || $("askInput").value).trim();
-  if (!q || !currentStore) { setMsg("storeMsg", "Pick or create a store first, then ask.", false); return; }
+  if (!q) return;
   const box = $("answer");
-  box.innerHTML = '<div class="answer-meta">Asking LOOM…</div>';
+  box.innerHTML = '<div class="answer-meta">Asking…</div>';
   try {
-    const r = await api("/api/query-text", {store: currentStore, question: q});
-    let html;
+    const r = await api("/api/query-text", {store, question: q});
     if (r.answered) {
-      html = `<div class="big-value">${escapeHtml(r.value)}${badgeFor(r.how, true)}</div>
-              <div class="answer-meta">${escapeHtml(r.entity)} · ${escapeHtml(r.attribute)}${r.multi_valued ? " · <b>multi-valued fact</b> (first stored value shown)" : ""}</div>`;
+      box.innerHTML = `<div class="big-value">${esc(r.value)}${badge(r.how, true)}</div>
+        <div class="answer-meta">${esc(r.entity)} · ${esc(r.attribute)}${r.warning ? " · " + esc(r.warning) : ""}</div>
+        <details><summary>details</summary><pre>${esc(JSON.stringify(r, null, 2))}</pre></details>`;
     } else {
-      html = `<div class="big-value" style="font-size:20px;color:var(--amber)">No confident answer${badgeFor(r.how, false)}</div>
-              <div class="answer-meta">LOOM abstains rather than guess${r.how === "missing-fact" ? " — this fact is not stored" : ""}.</div>`;
+      box.innerHTML = `<div class="big-value" style="font-size:20px;color:var(--amber)">I don’t know${badge(r.how, false)}</div>
+        <div class="answer-meta">LOOM abstains rather than guess${r.how === "missing-fact" ? " — that fact isn’t stored" : ""}.</div>`;
     }
-    html += `<details><summary style="color:var(--muted);cursor:pointer">raw JSON</summary><pre>${escapeHtml(JSON.stringify(r, null, 2))}</pre></details>`;
-    box.innerHTML = html;
-    historyItems.unshift({q, a: r.answered ? r.value : `(${r.how})`});
-    $("history").innerHTML = historyItems.map(h =>
-      `<div class="hist-item"><div class="q">${escapeHtml(h.q)}</div><div class="a">${escapeHtml(h.a)}</div></div>`).join("");
   } catch (e) {
-    box.innerHTML = `<div class="answer-meta" style="color:var(--red)">${escapeHtml(e.message)}</div>`;
+    box.innerHTML = `<div class="answer-meta" style="color:var(--red)">${esc(e.message)}</div>`;
   }
 }
-function escapeHtml(s){ return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 
-document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
-  document.querySelectorAll(".tabs button").forEach(x => x.classList.remove("on"));
-  b.classList.add("on");
-  $("tab-text").classList.toggle("hidden", b.dataset.tab !== "text");
-  $("tab-csv").classList.toggle("hidden", b.dataset.tab !== "csv");
-});
-function wireFile(inputId, targetId) {
-  const inp = $(inputId);
-  if (inp) inp.addEventListener("change", () => {
-    const f = inp.files[0]; if (!f) return;
-    const r = new FileReader(); r.onload = () => { $(targetId).value = String(r.result); }; r.readAsText(f);
-  });
+async function addFacts() {
+  const text = $("docText").value;
+  if (!text.trim()) { setMsg("Paste some facts first.", false); return; }
+  if (!store) { setMsg("Type a library path at the top first.", false); return; }
+  const isCsv = /^\s*entity\s*,\s*attribute\s*,\s*value/i.test(text)
+             || text.trim().split("\n").every(l => !l.trim() || l.split(",").length >= 3);
+  try {
+    const r = isCsv
+      ? await api("/api/ingest-csv", {store, csv_text: text})
+      : await api("/api/ingest-text", {store, text});
+    const ex = r.extract ? ` (${r.extract.matched}/${r.extract.lines} lines matched)` : "";
+    setMsg(`Added ${r.facts} facts${ex}. Now ask a question above.`, true);
+    loadStats();
+  } catch (e) { setMsg(e.message, false); }
 }
-wireFile("docFile", "docText"); wireFile("csvFile", "csvText");
 
 $("askBtn").onclick = () => ask();
 $("askInput").addEventListener("keydown", e => { if (e.key === "Enter") ask(); });
-document.querySelectorAll(".chip").forEach(c => c.onclick = () => { $("askInput").value = c.dataset.q; ask(c.dataset.q); });
+$("exampleQ").onclick = () => { $("askInput").value = "When was Marie Curie born?"; ask("When was Marie Curie born?"); };
 $("storePath").addEventListener("change", loadStats);
-
-$("ingestBtn").onclick = async () => {
-  const store = $("newStore").value.trim();
-  if (!store) { setMsg("ingestMsg", "Give the new store a path first.", false); return; }
-  const isCsv = !$("tab-csv").classList.contains("hidden");
-  try {
-    const r = isCsv
-      ? await api("/api/ingest-csv", {store, csv_text: $("csvText").value})
-      : await api("/api/ingest-text", {store, text: $("docText").value});
-    const ex = r.extract ? ` · extracted ${r.extract.matched}/${r.extract.lines} lines` : "";
-    setMsg("ingestMsg", `Ingested ${r.facts} facts, ${r.persons} entities${ex}.`, true);
-    $("storePath").value = store; await loadStats(); await listStores();
-  } catch (e) { setMsg("ingestMsg", e.message, false); }
-};
-
-$("mgUpdate").onclick = async () => {
-  try {
-    const r = await api("/api/update", {store: currentStore, entity: $("mgEntity").value, attribute: $("mgAttr").value, value: $("mgValue").value});
-    setMsg("mgMsg", r.updated ? `Updated: ${r.entity} ${r.attribute} = ${r.value} (${r.nodes_added} new nodes, root ${r.root_index})` : `Not updated (${r.how})`, r.updated);
-    loadStats();
-  } catch (e) { setMsg("mgMsg", e.message, false); }
-};
-$("mgDelete").onclick = async () => {
-  try {
-    const r = await api("/api/delete", {store: currentStore, entity: $("mgEntity").value, attribute: $("mgAttr").value});
-    setMsg("mgMsg", r.deleted ? `Deleted (previous: ${r.previous_value ?? "—"}; old roots still readable)` : `Nothing deleted (${r.how})`, r.deleted);
-    loadStats();
-  } catch (e) { setMsg("mgMsg", e.message, false); }
-};
-
-// initial store from server-injected default (set by /api/health-config replacement below)
-const DEFAULT_STORE = "__DEFAULT_STORE__";
-if (DEFAULT_STORE && !DEFAULT_STORE.startsWith("__")) $("storePath").value = DEFAULT_STORE;
-loadStats(); listStores();
+$("addBtn").onclick = addFacts;
+$("fileBtn").onclick = () => $("docFile").click();
+$("docFile").addEventListener("change", () => {
+  const f = $("docFile").files[0]; if (!f) return;
+  const rd = new FileReader(); rd.onload = () => { $("docText").value = String(rd.result); }; rd.readAsText(f);
+});
+loadStats();
 </script>
 </body>
 </html>

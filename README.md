@@ -53,12 +53,13 @@ Dependencies: Python 3.10+ with numpy. The C engine and GPU kernels are optional
 ./loom ui            # http://127.0.0.1:8765 — ask questions, paste/upload documents, manage facts
 ```
 
-The single-page UI (no dependencies, stdlib server) lets you: ask natural
-questions and see the exact answer or an honest abstention; ingest prose
-(pattern-based extraction, demo-grade — unmatched lines are reported) or
-CSV triples by paste or file upload; update/delete facts; browse stores
-and stats. Paths are confined to `LOOM_UI_ROOT` (default: repo + system
-temp dir); it binds localhost only.
+The single-page UI (no dependencies, stdlib server) is deliberately minimal:
+one library path, one question box, one “add facts” box (paste prose or CSV,
+or upload a file — prose extraction is pattern-based and reports unmatched
+lines). Answers show the exact value or an honest abstention. Fact
+management (update/delete/temporal roots) lives in the CLI and MCP tools.
+Paths are confined to `LOOM_UI_ROOT` (default: repo + system temp dir);
+it binds localhost only.
 
 ## Use it from your LLM client (MCP)
 
