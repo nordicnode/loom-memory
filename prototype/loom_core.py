@@ -570,6 +570,30 @@ def _clean_entity(raw):
     return " ".join(best).strip(", ")
 
 
+# Round 5: "Ada Lovelace was born in Paris in 1815." states two facts. The
+# place and the year are split out, so both are stored (below they become
+# birthplace + dob, or deathplace + dod).
+_PLACE_YEAR = r"-?\d{3,4}"
+
+
+def _place_and_year(raw):
+    """'Paris in 1815' / '1815 in Paris' -> ('1815', 'Paris').
+
+    A bare year gives ('1815', None); a place with no year gives
+    (None, 'Paris'). Nothing is dropped either way.
+    """
+    v = raw.strip().rstrip(".").strip()
+    m = re.match(r"^(?P<place>.+?)\s+in\s+(?P<year>" + _PLACE_YEAR + r")$", v)
+    if m:
+        return m.group("year"), m.group("place")
+    m = re.match(r"^(?P<year>" + _PLACE_YEAR + r")\s+in\s+(?P<place>.+)$", v)
+    if m:
+        return m.group("year"), m.group("place")
+    if re.fullmatch(_PLACE_YEAR, v):
+        return v, None
+    return None, v
+
+
 def _clean_value(v):
     v = v.strip().strip(",")
     v = re.split(r"\s+in\s+\d{4}\b.*$", v)[0]
@@ -587,7 +611,8 @@ def _match_sentence(sentence):
 
     Usually one row. A written-out date of birth gives two: `dob` (the year,
     the lattice's year code) and `birthdate` (the date exactly as written),
-    so no part of the user's text is thrown away.
+    so no part of the user's text is thrown away. A birth or death that names
+    both a place and a year also gives two rows (round-5 review).
     A trailing period is optional (pasted notes often omit it)."""
     s = sentence.strip().rstrip(".")
     if not s:
@@ -613,9 +638,19 @@ def _match_sentence(sentence):
                 return [(ent, "dob", str(int(ym.group(0)))),
                         (ent, "birthdate", written)]
             return [(ent, "dod", written)]
-        if a in ("birthplace", "deathplace") and re.fullmatch(r"-?\d{3,5}", v):
-            # "was born in 1867" is a birth year, not a place
-            a = "dob" if a == "birthplace" else "dod"
+        if a in ("birthplace", "deathplace"):
+            # "was born in 1867" is a birth year, not a place; "born in Paris
+            # in 1815" is both a place and a year. Keep every fact stated.
+            year, place = _place_and_year(m.group("v"))
+            place = _clean_value(place) if place else None
+            out = []
+            if place:
+                out.append((ent, a, place))
+            if year:
+                out.append((ent, "dob" if a == "birthplace" else "dod", str(int(year))))
+            if out:
+                return out
+            continue
         if a in ("dob", "dod") and not re.fullmatch(r"-?\d{1,5}", v):
             continue
         if a == "occupation":
