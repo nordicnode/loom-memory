@@ -160,7 +160,8 @@ def _latest_provenance(events, entity, attr, root_index=None):
     """
     chosen = None
     for ev in events:
-        if ev.get("op") not in ("update", "delete", "merge"):
+        # "coref" qualifies: a resolved pronoun fact says so in its provenance
+        if ev.get("op") not in ("update", "delete", "merge", "coref"):
             continue
         if ev.get("entity") != entity or ev.get("attribute") != attr:
             continue
@@ -169,8 +170,12 @@ def _latest_provenance(events, entity, attr, root_index=None):
             continue
         chosen = ev
     if chosen is not None:
-        return {"ts": chosen.get("ts"), "op": chosen["op"], "source": chosen.get("source"),
-                "confidence": chosen.get("confidence"), "root_index": chosen.get("root_index")}
+        out = {"ts": chosen.get("ts"), "op": chosen["op"], "source": chosen.get("source"),
+               "confidence": chosen.get("confidence"), "root_index": chosen.get("root_index")}
+        if "coref" in chosen:
+            out["coref"] = chosen.get("coref")
+            out["antecedent"] = chosen.get("antecedent")
+        return out
     for ev in reversed(events):
         if ev.get("op") == "ingest":
             return {"ts": ev.get("ts"), "op": "ingest", "source": ev.get("source"),
@@ -334,8 +339,8 @@ def _persons_from_csv(csv_path):
     people = {}
     skipped = 0
     if "personLabel" in fields:
+        # wikidata_people: person / personLabel / birthPlaceLabel / employerLabel / dob
         for r in rows:
-
             label = str(r.get("personLabel") or "").strip()
             if not label:
                 skipped += 1
@@ -490,7 +495,11 @@ _DATE_VALUE = (r"(?:\d{1,2}\s+[A-Za-z]+\s+\d{3,4}|[A-Za-z]+\s+\d{3,4}"
 TEXT_PATTERNS = [
     # --- companies / organisations / places ---
     (r"(?P<e>.+?) (?:was |is )?founded in (?P<v>\d{4})$", "founded"),
-    (r"(?P<e>.+?) (?:is|was) headquartered in (?P<v>[^.]+)$", "headquarters"),
+    # Round 11: "The CEO of Airbus is Guillaume Faury" names the role, the
+    # organisation and the person. The role word is the attribute.
+    (r"(?:(?:The|the) )?(?P<a>CEO|CFO|CTO|COO|founder|co-founder|president|chairman"
+     r"|chairwoman|director|head) of (?P<e>.+?) (?:is|was) (?P<v>[^.]+)$", None),
+    (r"(?P<e>.+?) (?:is|was|has been|have been) headquartered in (?P<v>[^.]+)$", "headquarters"),
     (r"(?P<e>.+?)'s headquarters (?:is|are) in (?P<v>[^.]+)$", "headquarters"),
     (r"(?P<e>.+?) has a population of (?P<v>[\d,]+)$", "population"),
     (r"(?:The )?population of (?P<e>.+?) is (?P<v>[\d,]+)$", "population"),
@@ -517,7 +526,13 @@ TEXT_PATTERNS = [
     # "is in", "is located in", "are situated in" and their past/plural forms
     # all resolve in _match_sentence: country only when the value is a known
     # country name, otherwise the neutral located_in attribute.
+    # Round 11: a parenthetical place clause is a fact of its own:
+    # "The Louvre, in Paris, holds the Mona Lisa" -> Louvre.located_in = Paris
+    (r"(?P<e>[^,]+), in (?P<v>[^,]+),.*$", "is_in"),
     (r"(?P<e>.+?) (?:is|was|are|were|has been|have been) (?:located|situated) in (?P<v>[^.]+)$", "is_in"),
+    # Round 11: a place verb states the same relation: stands / sits / lies /
+    # is based in
+    (r"(?P<e>.+?) (?:stands|stood|sits|sat|lies|lay|is|was) (?:based )?in (?P<v>[^.]+)$", "is_in"),
     (r"(?P<e>.+?) (?:is|was|are|were) in (?P<v>[^.]+)$", "is_in"),
     (r"(?P<e>.+?) is an? (?P<v>[^.]+)$", "occupation"),
 ]
@@ -576,14 +591,29 @@ def _place_and_year(raw):
     return None, v
 
 
+def _norm_number(v):
+    """'342,669' -> '342669': a thousands comma is punctuation, not a digit.
+
+    Only a value that is nothing but digits and separators is normalised, so a
+    place or a name is never changed (round-11 review: the comma used to stay
+    in a population value).
+    """
+    if re.fullmatch(r"-?\d[\d,\s]*", v or ""):
+        return re.sub(r"[,\s]", "", v)
+    return v
+
+
 def _clean_value(v):
     v = v.strip().strip(",")
     # Round 6: a question mark is punctuation, never part of a value.
     v = re.sub(r"[?!]+\s*$", "", v).strip()
     v = re.split(r"\s+in\s+\d{4}\b.*$", v)[0]
     v = re.split(r"\s+since\s+\d{4}\b.*$", v)[0]
+    # Round 11: "worked at X from 1933" states the same year; the tail is not
+    # part of the value.
+    v = re.split(r"\s+from\s+\d{4}\b.*$", v)[0]
     v = re.split(r",?\s+and\s+(?:previously|formerly|later)\b.*$", v)[0]
-    return v.strip().rstrip(",").strip()
+    return _norm_number(v.strip().rstrip(",").strip())
 
 
 # Round 6: a negated sentence is not a fact. "Ada Lovelace did not work at
@@ -602,48 +632,119 @@ _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
 MAX_REPORTED_UNMATCHED = 50
 
 
-def _match_sentence(sentence):
+_COREF_PRONOUNS = {"he", "she", "they", "it"}
+
+
+def _entity_candidates(raw):
+    """Every entity a subject names: "Lyon, Nice and Marseille" is three.
+
+    A list in the subject expands, so a list never becomes one entity
+    (round-11 review). A single name, a name with an appositive ("Ada
+    Lovelace, a mathematician") and a name with no comma still give one
+    candidate, and a pronoun is never returned.
+    """
+    raw = str(raw).strip().strip(",")
+    if "," not in raw and not re.search(r"\s+and\s+", raw):
+        return [_clean_entity(raw)]
+    parts = [p.strip() for p in re.split(r",\s*(?:and\s+)?|\s+and\s+", raw) if p.strip()]
+    out = []
+    for p in parts:
+        cand = _clean_entity(p)
+        if not cand or not any(t[:1].isupper() for t in cand.split()):
+            continue
+        if is_pronoun_subject(cand) or cand in out:
+            continue
+        out.append(cand)
+    return out or [_clean_entity(raw)]
+
+
+def _and_clauses(s):
+    """"X was born in London and died in Wilmslow" offers one split.
+
+    A split is offered only where the text after "and" starts with a lower-case
+    word (a verb), so a list of names ("Lyon, Nice and Marseille") and a person
+    pair ("Ada Lovelace and Charles Babbage") are never split (round 11).
+    """
+    out = []
+    for m in re.finditer(r"\s+and\s+", s):
+        head, tail = s[:m.start()].strip(), s[m.end():].strip()
+        if head and tail and tail.split()[0][:1].islower():
+            out.append((head, tail))
+    return out
+
+
+def _match_sentence(sentence, _depth=0):
     """-> list of (entity, attribute, value) rows for one sentence, or None.
 
     Usually one row. A written-out date of birth gives two: `dob` (the year,
     the lattice's year code) and `birthdate` (the date exactly as written),
     so no part of the user's text is thrown away. A birth or death that names
     both a place and a year also gives two rows (round-5 review).
-    A trailing period is optional (pasted notes often omit it)."""
+    A trailing period is optional (pasted notes often omit it).
+
+    Round 11: a subject list gives one row per entity, and two relations in one
+    sentence ("was born in London and died in Wilmslow") give both rows."""
     s = sentence.strip().rstrip(".")
     if not s or s.endswith("?"):
         return None  # a question is not a fact (round-6 review)
+    if _depth == 0 and " and " in s:
+        # second clause keeps the subject named in the first: "X was born in
+        # London and died in Wilmslow" states two facts about X
+        for head, tail in _and_clauses(s):
+            head_rows = _match_sentence(head, 1)
+            if not head_rows:
+                continue
+            subjects = []
+            for ent, _a, _v in head_rows:
+                if ent not in subjects:
+                    subjects.append(ent)
+            if len(subjects) != 1:
+                continue
+            tail_rows = _match_sentence(subjects[0] + " " + tail, 1)
+            if tail_rows:
+                return list(head_rows) + list(tail_rows)
     for pat, attr in TEXT_PATTERNS:
         m = re.match(pat, s)
         if not m:
             continue
-        a = attr or m.group("a")
+        a = str(attr or m.group("a")).strip().lower()
         v = _clean_value(m.group("v"))
-        ent = _clean_entity(m.group("e"))
-        if not ent or not v or ent.lower() in {"the", "a", "an"}:
+        if not v:
+            continue
+        ents = [e for e in _entity_candidates(m.group("e"))
+                if e and e.lower() not in {"the", "a", "an"}]
+        if not ents:
             continue
         if a == "is_in":
             # a country only when the object really is one, never a guess
-            a = "country" if _is_country(v) else "located_in"
+            if _is_country(v):
+                # "Lyon is located in France" states two true facts: the place
+                # and the country. Both are stored, so either question answers
+                # (round-11 review: the list line stored nothing).
+                return ([(e, "country", v) for e in ents]
+                        + [(e, "located_in", v) for e in ents])
+            return [(e, "located_in", v) for e in ents]
         if a in ("dob_on", "dod_on"):
             written = m.group("v").strip()
             ym = re.search(r"\d{4}", written) or re.search(r"\d{3}", written)
             if not ym:
                 continue  # a date with no year is not a date of birth/death
             if a == "dob_on":
-                return [(ent, "dob", str(int(ym.group(0)))),
-                        (ent, "birthdate", written)]
-            return [(ent, "dod", written)]
+                year = str(int(ym.group(0)))
+                return ([(e, "dob", year) for e in ents]
+                        + [(e, "birthdate", written) for e in ents])
+            return [(e, "dod", written) for e in ents]
         if a in ("birthplace", "deathplace"):
             # "was born in 1867" is a birth year, not a place; "born in Paris
             # in 1815" is both a place and a year. Keep every fact stated.
             year, place = _place_and_year(m.group("v"))
             place = _clean_value(place) if place else None
             out = []
-            if place:
-                out.append((ent, a, place))
-            if year:
-                out.append((ent, "dob" if a == "birthplace" else "dod", str(int(year))))
+            for e in ents:
+                if place:
+                    out.append((e, a, place))
+                if year:
+                    out.append((e, "dob" if a == "birthplace" else "dod", str(int(year))))
             if out:
                 return out
             continue
@@ -656,11 +757,11 @@ def _match_sentence(sentence):
             vtoks = v.split()
             if len(vtoks) > 4 or any(t[:1].isupper() and not t.isupper() for t in vtoks[1:]):
                 continue
-        return [(ent, a, v)]
+        return [(e, a, v) for e in ents]
     return None
 
 
-def extract_text_facts(text):
+def extract_text_facts(text, resolve_pronouns=False):
     """Pattern-based prose extraction. Returns (rows, stats).
 
     stats reports the honest accounting (lines / matched / unmatched) plus
@@ -672,17 +773,33 @@ def extract_text_facts(text):
     never become a fact (rounds 6 and 10): each is skipped, counted in
     `questions` / `negations` / `hedged` / `pronouns` and listed in
     `unmatched_lines` with a `reason`, so nothing is silent.
+
+    `resolve_pronouns` is off by default and changes nothing when it is off.
+    When it is on, a sentence that starts with he / she / they / it takes the
+    single subject of the sentence before it in the SAME paragraph; the fact is
+    marked `coref` (naming the antecedent) and counted in `coref`. A paragraph
+    break, or two possible subjects, means no guess: the line is skipped and
+    counted in `pronouns` as before (round-11 review).
     """
     rows, matched = [], 0
-    questions = negations = hedged = pronouns = skipped_nonfacts = 0
+    questions = negations = hedged = pronouns = coref = skipped_nonfacts = 0
     lines = []
+    para = 0
     for lineno, raw in enumerate(text.splitlines(), start=1):
         ln = raw.strip()
-        if ln:
-            lines.append((lineno, ln))
+        if not ln:
+            para += 1  # a blank line ends the paragraph
+            continue
+        lines.append((lineno, ln, para))
     unmatched_lines = []
-    for lineno, ln in lines:
+    prev_subject, prev_para = None, None
+    for lineno, ln, ln_para in lines:
+        if ln_para != prev_para:
+            # never resolve a pronoun across a paragraph break
+            prev_subject = None
+            prev_para = ln_para
         if " | " in ln:
+            prev_subject = None
             parts = [x.strip() for x in ln.split(" | ")]
             if len(parts) == 3 and all(parts):
                 rows.append({"entity": parts[0], "attribute": parts[1], "value": parts[2]})
@@ -691,10 +808,12 @@ def extract_text_facts(text):
             unmatched_lines.append({"line": lineno, "text": ln, "reason": "bad-triple"})
             continue
         # round 10: one hedge anywhere in the line and nothing is stored, so no
-        # hedge word can leak into an entity name ("Some", "Perhaps Lyon")
+        # hedge word can leak into an entity name ("Some", "Perhaps Lyon").
+        # A hedge wins over pronoun resolution too (round 11).
         if is_hedged(ln):
             hedged += 1
             skipped_nonfacts += 1
+            prev_subject = None
             unmatched_lines.append({"line": lineno, "text": ln, "reason": "hedged"})
             continue
         hit = False
@@ -705,23 +824,48 @@ def extract_text_facts(text):
             if sentence.strip().endswith("?"):
                 questions += 1
                 skipped_kind = "question"
+                prev_subject = None
                 continue
             if _is_negated(sentence):
                 negations += 1
                 skipped_kind = "negated"
+                prev_subject = None
                 continue
             got = _match_sentence(sentence)
             if got and all(is_pronoun_subject(g[0]) for g in got):
-                # "She worked for Microsoft" names no entity: the caller must
-                # resolve the pronoun, so this line is skipped and counted
+                # "She worked for Microsoft" names no entity. With
+                # --resolve-pronouns it attaches to the one subject of the
+                # sentence before it in the paragraph; otherwise the caller
+                # must resolve the pronoun, so the sentence is skipped.
+                antecedent = None
+                if resolve_pronouns and str(got[0][0]).strip().strip(".,!?").lower() in _COREF_PRONOUNS:
+                    antecedent = prev_subject
+                if antecedent:
+                    for _ent, a, v in got:
+                        rows.append({"entity": antecedent, "attribute": a, "value": v,
+                                     "coref": antecedent})
+                    coref += len(got)
+                    hit = True
+                    only_skipped = False
+                    prev_subject = antecedent
+                    continue
                 pronouns += 1
                 skipped_kind = "pronoun"
+                prev_subject = None
                 continue
             only_skipped = False
             if got:
+                ents = []
                 for ent, a, v in got:
                     rows.append({"entity": ent, "attribute": a, "value": v})
+                    if ent not in ents:
+                        ents.append(ent)
                 hit = True
+                # one subject is the antecedent for the next sentence; two or
+                # more is a guess, so there is none
+                prev_subject = ents[0] if len(ents) == 1 else None
+            else:
+                prev_subject = None
         if hit:
             matched += 1
             continue
@@ -733,15 +877,15 @@ def extract_text_facts(text):
     shown = unmatched_lines[:MAX_REPORTED_UNMATCHED]
     stats = {"lines": len(lines), "matched": matched, "unmatched": len(lines) - matched,
              "facts": len(rows), "questions": questions, "negations": negations,
-             "hedged": hedged, "pronouns": pronouns,
+             "hedged": hedged, "pronouns": pronouns, "coref": coref,
              "skipped_nonfacts": skipped_nonfacts, "unmatched_lines": shown}
     if len(unmatched_lines) > len(shown):
         stats["unmatched_lines_truncated"] = True
     return rows, stats
 
 
-def ingest_text_content(text, store):
-    rows, stats = extract_text_facts(text)
+def ingest_text_content(text, store, resolve_pronouns=False):
+    rows, stats = extract_text_facts(text, resolve_pronouns=resolve_pronouns)
     if not rows:
         if stats["lines"] and stats["skipped_nonfacts"] == stats["lines"]:
             # every line is a question, a negative claim, a hedge or a pronoun
@@ -753,18 +897,32 @@ def ingest_text_content(text, store):
         raise ValueError("no facts matched the built-in patterns "
                          f"(lines={stats['lines']}, unmatched={stats['unmatched']}); "
                          "use CSV triples ingest for arbitrary facts")
+    # round 11: a coref row carries its antecedent; the CSV keeps the plain
+    # triple, and the provenance gets one `coref` event per resolved fact, so
+    # a query can say where the fact came from.
+    coref_facts = [(r["entity"], r["attribute"], r["coref"]) for r in rows if r.get("coref")]
+    plain = [{"entity": r["entity"], "attribute": r["attribute"], "value": r["value"]}
+             for r in rows]
     triples = os.path.join(store + "_extracted.csv")
     parent = os.path.dirname(os.path.abspath(triples))
     os.makedirs(parent, exist_ok=True)
     with open(triples, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=["entity", "attribute", "value"]); w.writeheader(); w.writerows(rows)
+        w = csv.DictWriter(f, fieldnames=["entity", "attribute", "value"]); w.writeheader(); w.writerows(plain)
     summary = ingest_csv(triples, store)
+    for ent, a, antecedent in coref_facts:
+        _append_provenance(store, {"ts": _now_iso(), "op": "coref", "entity": ent,
+                                   "attribute": a, "antecedent": antecedent,
+                                   "coref": antecedent, "source": os.path.basename(triples),
+                                   "root_index": 0})
+    if coref_facts:
+        _invalidate_cache(store)
     return {"ok": True, "store": store, "extract": stats, "triples_csv": triples,
             "persons": summary["persons"], "facts": summary["facts"]}
 
 
-def ingest_text(text_path, store):
-    return ingest_text_content(open(text_path, encoding="utf-8-sig").read(), store)
+def ingest_text(text_path, store, resolve_pronouns=False):
+    return ingest_text_content(open(text_path, encoding="utf-8-sig").read(), store,
+                               resolve_pronouns=resolve_pronouns)
 
 
 NEGATION_PHRASES = ["no longer", "never worked", "never employed", "does not work",
