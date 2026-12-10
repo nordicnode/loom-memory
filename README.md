@@ -42,6 +42,7 @@ Bring your own facts — a CSV of triples, or simple prose:
 ./loom query --store ./mystore --entity "Ada Lovelace"                 # every fact stored for her
 ./loom query --store ./mystore --attr employer --value Google          # reverse: who works at Google
 ./loom update --store ./mystore --entity "Lyon" --attr population --value 535000
+./loom update-batch --store ./mystore --csv changes.csv     # many updates, one process
 ./loom delete --store ./mystore --entity "Lyon" --attr population     # tombstone; --root N on query reads old versions
 ./loom add-entity --store ./mystore --name "New Person"               # schema grows incrementally (rebuild only at capacity)
 ./loom add-attribute --store ./mystore --attribute dob
@@ -106,8 +107,11 @@ canonical attribute:
 
 The map is kept in `aliases.json` beside the lattice, so it survives every ingest
 and every new process. A clash — an alias that already belongs to another
-attribute, or that is a stored attribute name — is an error, never a silent
-overwrite. `loom query` and `loom query-text` accept either the canonical name or
+attribute — is an error, never a silent overwrite. An alias may be a name the
+store already uses as an attribute: that is how a column written as `region` is
+declared to mean `located_in`. A query for that name still reads its own column;
+the alias only tells the relation questions that the two names are one relation.
+`loom query` and `loom query-text` accept either the canonical name or
 an alias, and `loom stats` lists the canonical name only.
 
 An unknown attribute answers with an abstention plus help: `available` (every
@@ -137,9 +141,13 @@ number of entities, not a search through every value:
 |---|---|---|
 | 10 entities | 0.1 ms | 0.39 s |
 | 5,000 entities | 0.9 ms | 0.36 s |
+| 1,000,000 entities | 2.2 ms | 1.6 s |
 
-The first call in a fresh process also loads the store: about 0.05 s at 5,000
-entities. A CLI call is mostly Python start-up, not the lookup.
+The attribute column is read once per store version and kept as a sorted code
+array, so a repeat lookup is a binary search, not another walk. At 1M facts the
+first call in a process costs 0.97 s — the store load plus the one sort — and
+each later call costs 2.2 ms, against 212 ms per call when every call walked the
+column. A CLI call is mostly the store load.
 
 `query-text` reads the same question in prose. Each of these returns the
 `entities` list with `how: "reverse"`:
@@ -151,6 +159,11 @@ entities. A CLI call is mostly Python start-up, not the lookup.
 | `Which cities are in France?` | `country`, else `located_in` |
 | `Who founded Microsoft?` | `founded` |
 | `Who has employer = Google?` | `employer` |
+
+The location forms try `country`, `located_in`, the other usual spellings
+(`region`, `continent`, `place`, `location`) and any attribute registered as an
+alias of one of them. The answer names the attribute it read in `attribute`, so
+`Which cities are in France?` over a `region` column says `"attribute": "region"`.
 
 `loom query --entity X` with no `--attr` returns every fact stored for X — the
 same summary that "Tell me about X" gives:
@@ -182,6 +195,24 @@ One entry per write, oldest first. An unknown fact gives `history: []` and exit 
 
 Answers come back in the same order, each with its question. The store is loaded
 once, so 100 questions cost far less than 100 CLI calls.
+
+## Many writes at once
+
+`loom update` costs a process start per fact. `loom update-batch` applies a CSV
+of `entity,attribute,value` rows in one process: one store load and one new root
+for the whole batch.
+
+```bash
+./loom update-batch --store ./mystore --csv changes.csv
+# {"ok": true, "updated": 1000, "skipped_rows": 1, "root_index": 3, ...}
+```
+
+Every row is canonicalised through the alias map, exactly like `update` and
+`merge`. A malformed row, an unknown entity or an unknown attribute is skipped
+and counted in `skipped_rows` (`skipped` names the first few), and the good rows
+still apply. One root holds the batch, and `explain` shows one write event per
+row, so the history of each fact stays exact. Measured here: 50 rows in 0.44 s
+and 1000 rows in 0.44 s, against about 0.4 s for each separate `update` call.
 
 ## Reading `loom stats`
 
