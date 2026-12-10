@@ -51,7 +51,10 @@ r = c.call("ping")
 check("ping", r["result"] == {})
 r = c.call("tools/list")
 names = [t["name"] for t in r["result"]["tools"]]
-check("tools/list has 11 loom tools", len(names) == 11 and "loom_query_text" in names and "loom_merge" in names and "loom_add_entity" in names)
+check("tools/list has 15 loom tools",
+      len(names) == 15 and "loom_query_text" in names and "loom_merge" in names
+      and "loom_add_entity" in names
+      and {"loom_alias", "loom_aliases", "loom_explain", "loom_query_texts"} <= set(names))
 qt = [t for t in r["result"]["tools"] if t["name"] == "loom_query_text"][0]
 check("query_text schema requires store+question", qt["inputSchema"]["required"] == ["store_path", "question"])
 
