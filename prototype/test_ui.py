@@ -44,6 +44,18 @@ status, body = req("POST", "/api/ingest-text", {"store": os.path.join(tmp, "docs
 out = json.loads(body)
 check("ingest-text via UI api", status == 200 and out.get("extract", {}).get("matched") == 2)
 
+# round 11: the UI passes the pronoun-resolution flag through to the extractor
+ui_coref_store = os.path.join(tmp, "uidocs")
+status, body = req("POST", "/api/ingest-text", {"store": ui_coref_store,
+    "text": "Ada Lovelace was born in London in 1815. She worked for Charles Babbage.\n",
+    "resolve_pronouns": True})
+out = json.loads(body)
+check("UI ingest-text passes resolve_pronouns through",
+      status == 200 and out.get("extract", {}).get("coref") == 1)
+status, body = req("POST", "/api/query", {"store": ui_coref_store, "entity": "Ada Lovelace",
+                                           "attribute": "employer"})
+check("UI coref fact is readable", json.loads(body).get("value") == "Charles Babbage")
+
 status, body = req("POST", "/api/query", {"store": os.path.join(tmp, "docs"), "entity": "Alan Turing", "attribute": "employer"})
 check("exact query after text ingest", json.loads(body).get("value") == "Bletchley Park")
 
