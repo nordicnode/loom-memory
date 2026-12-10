@@ -113,16 +113,59 @@ class Linker2:
                 cand = [i for i in cand if _tok_match(toks, self.norm[i].split())]
                 if len(cand) == 1: return cand[0], "token"
                 if len(cand) > 1: return None, "ambiguous"
-        tg = trigrams(m)
-        cand = Counter()
-        for t in sorted(tg):
-            for i in self.tri_persons(t): cand[i] += 1
-        best, bestj = None, 0.0
-        for i, _ in cand.most_common(200):
-            tn = trigrams(self.norm[i])
-            j = len(tg & tn) / max(1, len(tg | tn))
-            if j > bestj: bestj, best = j, i
-        return (best, "fuzzy") if bestj >= 0.45 else (None, "abstain")
+        return _fuzzy_pick(m, self.tri_persons, self.norm)
+
+FUZZY_MIN = 0.45   # below this the mention is not close to anything
+FUZZY_MARGIN = 1   # edits the winner must lead the runner-up by (inclusive)
+
+
+def edit_distance(a, b):
+    """Levenshtein distance between two short normalised names."""
+    if a == b:
+        return 0
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def _fuzzy_pick(m, tri_persons, norms):
+    """Closest name, or abstention when the winner is not clearly ahead.
+
+    Round-3 review: "John Smyth" is close to both "John Smith" and
+    "Jon Smith". Picking either presents a wrong fact, so a fuzzy match whose
+    runner-up is within FUZZY_MARGIN edits abstains. A mention that is clearly
+    closer to one name (a single near-miss) still resolves.
+    """
+    tg = trigrams(m)
+    cand = Counter()
+    for t in sorted(tg):
+        for i in tri_persons(t):
+            cand[i] += 1
+    if not cand:
+        return None, "abstain"
+    # a candidate counts as plausible by trigram overlap or by a small edit
+    # distance: short names share few trigrams, so overlap alone would hide a
+    # rival ("Jon Smith" vs the mention "John Smyth")
+    def _plausible(jacc, dist):
+        return jacc >= FUZZY_MIN or dist <= max(1, min(3, len(m) // 4))
+
+    scored = []
+    for i, _ in cand.most_common(200):
+        jacc = len(tg & trigrams(norms[i])) / max(1, len(tg | trigrams(norms[i])))
+        dist = edit_distance(m, norms[i])
+        if _plausible(jacc, dist):
+            scored.append((dist, -jacc, i))
+    if not scored:
+        return None, "abstain"
+    scored.sort()
+    if len(scored) > 1 and scored[1][0] - scored[0][0] <= FUZZY_MARGIN:
+        return None, "ambiguous"
+    return scored[0][2], "fuzzy"
+
 
 def link_exact_token(linker, mention):
     m = normalize(mention)
@@ -260,6 +303,7 @@ STOPWORDS = {"who", "what", "where", "when", "which", "does", "do", "did", "work
 def find_entity(q, linker, attrs=None):
     ai = parse_attr(q) if attrs is None else parse_attr_for(q, attrs)
     best = (None, "abstain")
+    ambiguous_span = False
     # pass 1: proper-noun spans (how names actually appear in questions)
     for sp in capital_spans(q):
         if len(sp.split()) == 1 and normalize(sp) in STOPWORDS:
@@ -267,8 +311,18 @@ def find_entity(q, linker, attrs=None):
         ent, how = linker.link(sp)
         if ent is not None and how in ("exact", "token"):
             return ent, ai, how
+        if how == "ambiguous" and len(sp.split()) >= 2:
+            # "John Smyth" ties two stored names: the weaker pass-2 window
+            # match ("John") must not pick one of them behind our back
+            ambiguous_span = True
         if ent is not None and best[0] is None and len(sp.split()) >= 2:
             best = (ent, how)
+    if ambiguous_span:
+        return None, ai, "ambiguous"
+    if best[0] is not None:
+        # a full proper-noun span that matched fuzzily beats any weaker
+        # single-word window match from pass 2
+        return best[0], ai, best[1]
     # pass 2: window fallback for lowercase/unusual mentions (exact/token only)
     raw = q.replace("?", "").split()
     saw_ambiguous = False
@@ -290,6 +344,45 @@ def find_entity(q, linker, attrs=None):
         return None, ai, "ambiguous"
     return best[0], ai, best[1]
 
+
+
+class LazyStrings:
+    """String sequence decoded on demand from an (offsets, bytes blob) pair.
+
+    A 200k-name store used to decode and normalise every name at load time
+    (~1 s of the first query). A query reads a handful of names, so each one
+    is decoded when it is read. Behaves like a list: index, slice and len.
+    """
+
+    def __init__(self, offsets, blob, transform=None):
+        self._off = list(offsets)
+        self._blob = blob
+        self._tf = transform
+        self._cache = {}
+
+    def __len__(self):
+        return len(self._off) - 1
+
+    def __getitem__(self, i):
+        if isinstance(i, slice):
+            return [self[j] for j in range(*i.indices(len(self)))]
+        n = len(self)
+        if i < 0:
+            i += n
+        if not 0 <= i < n:
+            raise IndexError(i)
+        v = self._cache.get(i)
+        if v is None:
+            s = bytes(self._blob[self._off[i]:self._off[i + 1]]).decode("utf-8")
+            v = self._tf(s) if self._tf else s
+            if len(self._cache) >= 8192:
+                self._cache.clear()
+            self._cache[i] = v
+        return v
+
+    def __iter__(self):
+        for i in range(len(self)):
+            yield self[i]
 
 
 class PersistedLinker:
@@ -351,16 +444,7 @@ class PersistedLinker:
                 cand = [i for i in cand if _tok_match(toks, self.norm[i].split())]
                 if len(cand) == 1: return cand[0], "token"
                 if len(cand) > 1: return None, "ambiguous"
-        tg = trigrams(m)
-        cand = Counter()
-        for t in sorted(tg):
-            for i in self.tri_persons(t): cand[i] += 1
-        best, bestj = None, 0.0
-        for i, _ in cand.most_common(200):
-            tn = trigrams(self.norm[i])
-            jacc = len(tg & tn) / max(1, len(tg | tn))
-            if jacc > bestj: bestj, best = jacc, i
-        return (best, "fuzzy") if bestj >= 0.45 else (None, "abstain")
+        return _fuzzy_pick(m, self.tri_persons, self.norm)
 
 
 def build_csr(index_dict):
@@ -405,11 +489,11 @@ def load_persisted_linker(store_dir, man):
             and _os.path.exists(_os.path.join(store_dir, linker_file)):
         pd = _np.load(_os.path.join(store_dir, man.get("persons_file", "persons.npz")))
         poff, pblob = pd["offsets"].tolist(), pd["bytes"]
-        names = _decode_vocab(poff, pblob)
-        norms = [normalize(n) for n in names]
+        names = LazyStrings(poff, pblob)
+        norms = LazyStrings(poff, pblob, normalize)
         ld = _np.load(_os.path.join(store_dir, linker_file))
         def csr(prefix):
-            vocab = _decode_vocab(ld[f"{prefix}_vocab_off"].tolist(), ld[f"{prefix}_vocab_bytes"])
+            vocab = LazyStrings(ld[f"{prefix}_vocab_off"].tolist(), ld[f"{prefix}_vocab_bytes"])
             return (vocab, ld[f"{prefix}_offsets"].tolist(), ld[f"{prefix}_ids"].tolist())
         return PersistedLinker(names, norms, csr("exact"), csr("token"), csr("tri"))
     if man.get("format") == 2 and _os.path.exists(_os.path.join(store_dir, linker_file)):
