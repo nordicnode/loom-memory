@@ -265,14 +265,55 @@ def do_lookup(man, lat, ent_idx, attr, root_id=None):
     return decode_value(man, attr, v)
 
 
+def _looks_like_header(row):
+    low = [str(c).strip().lower() for c in row]
+    return {"entity", "attribute", "value"} <= set(low) or "personlabel" in low
+
+
+def _generic_rows(csv_path):
+    """Read a CSV into (header, row dicts).
+
+    Accepts a headered table (entity,attribute,value or the wikidata_people
+    columns) or a plain three-column file with no header at all -- the README
+    promises "a CSV of triples", so a headerless file must work (round-2
+    review). Blank lines are ignored; a row that yields no fact is kept so
+    the caller can count it in skipped_rows.
+    """
+    try:
+        with open(csv_path, encoding="utf-8-sig", newline="") as f:
+            raw = [r for r in csv.reader(f)
+                   if not (len(r) == 0 or (len(r) == 1 and not r[0].strip()))]
+    except UnicodeDecodeError as e:
+        raise ValueError(f"{csv_path}: not readable as UTF-8 text: {e}")
+    if not raw:
+        raise ValueError(f"{csv_path}: no data rows")
+    if _looks_like_header(raw[0]):
+        header, data = [str(c).strip() for c in raw[0]], raw[1:]
+    elif all(len(r) == 3 for r in raw):
+        header, data = ["entity", "attribute", "value"], raw
+    else:
+        raise ValueError(f"{csv_path}: unrecognised format; expected wikidata_people columns "
+                         f"(person,personLabel,...), entity,attribute,value, or a headerless "
+                         f"three-column file; got {raw[0]}")
+    if not data:
+        raise ValueError(f"{csv_path}: no data rows")
+    rows = []
+    for r in data:
+        d = {}
+        for i, name in enumerate(header):
+            d[name] = r[i] if i < len(r) else ""
+        if len(r) > len(header):
+            d[None] = r[len(header):]  # extras, same shape csv.DictReader gives
+        rows.append(d)
+    return header, rows
+
+
 def _persons_from_csv(csv_path):
     """-> (people, attrs, skipped_rows). Every CSV row that produces no fact
     (blank entity/attribute/value) is counted in skipped_rows, not stored as
     an empty-entity fact."""
-    rows = list(csv.DictReader(open(csv_path, encoding="utf-8-sig")))
-    if not rows:
-        raise ValueError(f"{csv_path}: no data rows")
-    fields = set(rows[0].keys())
+    header, rows = _generic_rows(csv_path)
+    fields = set(header)
     people = {}
     skipped = 0
     if "personLabel" in fields:
@@ -435,10 +476,61 @@ TEXT_PATTERNS = [
     (r"(?P<e>.+?) (?:was |is )?written by (?P<v>[^.]+)$", "author"),
     (r"(?P<e>.+?) (?:is|was) located in (?P<v>[^.]+)$", "location"),
     (r"(?P<e>.+?)'s (?P<a>birthplace|employer|occupation|capital|population|country|designer) is (?P<v>[^.]+)$", None),
-    # --- generic: "X is in Y" (country) and guarded "X is a Y" (occupation) ---
-    (r"(?P<e>.+?) is in (?P<v>[^.]+)$", "country"),
+    # --- generic: "X is in Y" and guarded "X is a Y" (occupation) ---
+    # "is in" resolves in _match_sentence: country only when the value is a
+    # known country name, otherwise the neutral located_in attribute.
+    (r"(?P<e>.+?) is in (?P<v>[^.]+)$", "is_in"),
     (r"(?P<e>.+?) is an? (?P<v>[^.]+)$", "occupation"),
 ]
+
+# Round-2 review: "The tower is in Paris." must never become country=Paris.
+# The is-in relation only claims a country when the value is a known country;
+# every other value is stored under located_in. Names are compared after
+# normalize(), so case, accents and punctuation do not matter.
+_COUNTRY_LIST = (
+    "Afghanistan", "Albania", "Algeria", "Andorra", "Angola", "Antigua and Barbuda",
+    "Argentina", "Armenia", "Australia", "Austria", "Azerbaijan", "Bahamas", "Bahrain",
+    "Bangladesh", "Barbados", "Belarus", "Belgium", "Belize", "Benin", "Bhutan", "Bolivia",
+    "Bosnia and Herzegovina", "Botswana", "Brazil", "Brunei", "Bulgaria", "Burkina Faso",
+    "Burundi", "Cambodia", "Cameroon", "Canada", "Cape Verde", "Central African Republic",
+    "Chad", "Chile", "China", "Colombia", "Comoros", "Congo", "Costa Rica", "Croatia",
+    "Cuba", "Cyprus", "Czechia", "Czech Republic", "Democratic Republic of the Congo",
+    "Denmark", "Djibouti", "Dominica", "Dominican Republic", "Ecuador", "Egypt", "El Salvador",
+    "Equatorial Guinea", "Eritrea", "Estonia", "Eswatini", "Swaziland", "Ethiopia", "Fiji",
+    "Finland", "France", "Gabon", "Gambia", "Georgia", "Germany", "Ghana", "Greece",
+    "Grenada", "Guatemala", "Guinea", "Guinea-Bissau", "Guyana", "Haiti", "Honduras",
+    "Hungary", "Iceland", "India", "Indonesia", "Iran", "Iraq", "Ireland", "Israel",
+    "Italy", "Ivory Coast", "Cote d'Ivoire", "Jamaica", "Japan", "Jordan", "Kazakhstan",
+    "Kenya", "Kiribati", "Kuwait", "Kyrgyzstan", "Laos", "Latvia", "Lebanon", "Lesotho",
+    "Liberia", "Libya", "Liechtenstein", "Lithuania", "Luxembourg", "Madagascar", "Malawi",
+    "Malaysia", "Maldives", "Mali", "Malta", "Marshall Islands", "Mauritania", "Mauritius",
+    "Mexico", "Micronesia", "Moldova", "Monaco", "Mongolia", "Montenegro", "Morocco",
+    "Mozambique", "Myanmar", "Burma", "Namibia", "Nauru", "Nepal", "Netherlands",
+    "New Zealand", "Nicaragua", "Niger", "Nigeria", "North Korea", "North Macedonia",
+    "Macedonia", "Norway", "Oman", "Pakistan", "Palau", "Palestine", "Panama",
+    "Papua New Guinea", "Paraguay", "Peru", "Philippines", "Poland", "Portugal", "Qatar",
+    "Romania", "Russia", "Russian Federation", "Rwanda", "Saint Kitts and Nevis", "Saint Lucia",
+    "Saint Vincent and the Grenadines", "Samoa", "San Marino", "Sao Tome and Principe",
+    "Saudi Arabia", "Senegal", "Serbia", "Seychelles", "Sierra Leone", "Singapore", "Slovakia",
+    "Slovenia", "Solomon Islands", "Somalia", "South Africa", "South Korea", "South Sudan",
+    "Spain", "Sri Lanka", "Sudan", "Suriname", "Sweden", "Switzerland", "Syria", "Taiwan",
+    "Tajikistan", "Tanzania", "Thailand", "Timor-Leste", "Togo", "Tonga",
+    "Trinidad and Tobago", "Tunisia", "Turkey", "Turkiye", "Turkmenistan", "Tuvalu", "Uganda",
+    "Ukraine", "United Arab Emirates", "United Kingdom", "United States",
+    "United States of America", "Uruguay", "Uzbekistan", "Vanuatu", "Vatican City",
+    "Venezuela", "Vietnam", "Yemen", "Zambia", "Zimbabwe",
+)
+_COUNTRY_ALIASES = (
+    "England", "Scotland", "Wales", "Northern Ireland", "Britain", "Great Britain",
+    "UK", "US", "USA", "UAE", "Holland",
+)
+COUNTRY_NAMES = frozenset(normalize(n) for n in _COUNTRY_LIST + _COUNTRY_ALIASES)
+
+
+def _is_country(value):
+    s = re.sub(r"^the\s+", "", str(value).strip(), flags=re.IGNORECASE)
+    return normalize(s) in COUNTRY_NAMES
+
 
 _HONORIFICS = {"dr", "mr", "mrs", "ms", "prof", "professor", "sir", "dame", "rev"}
 
@@ -495,6 +587,9 @@ def _match_sentence(sentence):
         ent = _clean_entity(m.group("e"))
         if not ent or not v or ent.lower() in {"the", "a", "an"}:
             continue
+        if a == "is_in":
+            # a country only when the object really is one, never a guess
+            a = "country" if _is_country(v) else "located_in"
         if a in ("birthplace", "deathplace") and re.fullmatch(r"-?\d{3,5}", v):
             # "was born in 1867" is a birth year, not a place
             a = "dob" if a == "birthplace" else "dod"
@@ -597,10 +692,13 @@ def query_entity(store, entity, attr, root_index=None):
     v = do_lookup(man, lat, ent, attr, root_id=root_id)
     if v is None:
         return {"answered": False, "how": "missing-fact", "entity": linker.names[ent], "attribute": attr}
-    out = {"answered": True, "how": how, "entity": linker.names[ent], "attribute": attr, "value": v}
     if key in entry["ambiguous"]:
-        out["multi_valued"] = True
-        out["warning"] = "multiple values stored for this fact; returning the first (sorted)"
+        # several values are stored for this fact: never present one of them
+        # as "exact" (round-2 review). Same shape as a name collision.
+        return {"answered": False, "how": "ambiguous", "entity": linker.names[ent],
+                "attribute": attr, "multi_valued": True,
+                "warning": "several values are stored for this fact; refusing to pick one"}
+    out = {"answered": True, "how": how, "entity": linker.names[ent], "attribute": attr, "value": v}
     prov = _latest_provenance(entry["provenance"], linker.names[ent], attr, root_index)
     if prov: out["provenance"] = prov
     return out
@@ -667,6 +765,10 @@ def query_text(store, question, root_index=None):
     if v is None:
         return {"answered": False, "how": "missing-fact", "entity": linker.names[ent],
                 "attribute": attr, "question": question}
+    if key in entry["ambiguous"]:
+        return {"answered": False, "how": "ambiguous", "entity": linker.names[ent],
+                "attribute": attr, "question": question, "multi_valued": True,
+                "warning": "several values are stored for this fact; refusing to pick one"}
     # verification phrasing: "Is it true X works for Y?" -> compare Y to stored value
     if ql.startswith(("is it true", "is ", "does ", "did ")):
         from linkutil import capital_spans as _caps
@@ -690,9 +792,6 @@ def query_text(store, question, root_index=None):
         out["fuzzy_link"] = True
     prov = _latest_provenance(entry["provenance"], linker.names[ent], attr, root_index)
     if prov: out["provenance"] = prov
-    if key in entry["ambiguous"]:
-        out["multi_valued"] = True
-        out["warning"] = "multiple values stored for this fact; returning the first (sorted)"
     return out
 
 
@@ -912,13 +1011,11 @@ def add_attribute(store, attr):
 
 
 def _read_fact_rows(csv_path):
-    """Parse wikidata-format or generic triples CSV into (name, attr, value_str) rows.
-    Attribute names are canonicalised to lowercase; rows with empty
-    entity/attribute/value are skipped and counted."""
-    rows_raw = list(csv.DictReader(open(csv_path, encoding="utf-8-sig")))
-    if not rows_raw:
-        raise ValueError(f"{csv_path}: no data rows")
-    fields = set(rows_raw[0].keys())
+    """Parse wikidata-format, headered triples or headerless three-column CSV
+    into (name, attr, value_str) rows. Attribute names are canonicalised to
+    lowercase; rows with empty entity/attribute/value are skipped and counted."""
+    header, rows_raw = _generic_rows(csv_path)
+    fields = set(header)
     out, skipped = [], 0
     def _add(nm, a, v):
         nonlocal skipped
