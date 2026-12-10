@@ -44,6 +44,7 @@ The rest of the commands, one example each:
 
 ```bash
 ./loom merge --store ./s --csv more.csv            # bulk-add to an existing store
+./loom compact --store ./s                         # keep the newest version, drop old ones
 ./loom stores --root ./                            # list the stores under a directory
 ./loom bench --quick                               # smoke benchmark
 ./loom test                                        # run the correctness suite
