@@ -3,6 +3,43 @@
 Newest first. Each entry names what changed for a user of the CLI, the MCP
 server or the web UI.
 
+## Round 15 — propose, then prove
+
+- The extractor is a named backend now, not a hard-coded function.
+  `--extractor NAME` works on `ingest`, `ingest-text`, `ingest-triples` and
+  `bench-docs`, and every result names the extractor it used. `loom extractors`
+  lists the three tiers and says which are installed: `grammar` (installed, the
+  default), `local` and `llm` (declared, not installed). An unknown name or a
+  missing backend exits 2 with a message that names the alternatives or the
+  install command. There is no silent fallback.
+- New `loom ingest-triples`: an extractor proposes
+  `{entity, attribute, value, quote, confidence?}` and a gate stores a candidate
+  only when the source text proves it. A rejected candidate is listed with its
+  index, a reason and a detail, then thrown away; it is never repaired and never
+  reaches the store. The reasons are `incomplete-candidate`, `quote-not-in-text`,
+  `entity-not-in-quote`, `value-not-in-quote`, `negated`, `hedged`, `question`,
+  `pronoun`, `unknown-attribute` (with the closest known attributes) and
+  `low-confidence`.
+- The quote comparison is whitespace and case normalisation only, so a quote
+  that differs in a word, a digit or a diacritic proves nothing. The store can
+  never hold a fact the source text does not contain.
+- Two proven values for one fact no longer overwrite each other: the fact is
+  marked multi-valued, both values stay in the write log, and a query answers
+  `how: "ambiguous"` with `multi_valued: true`.
+- Every fact records the extractor version that proposed it, for example
+  `grammar/15`. A plain `ingest` or `ingest-text` records it too. `loom stats`
+  counts live facts per extractor in `by_extractor`, and `loom explain` shows the
+  extractor of each version.
+- `bench-docs` reports its stages in order
+  (`{"name": "grammar", "lines_matched": 133, "coverage": 0.5808}`), so a
+  cascade fits the same result shape. Round 15 runs one stage: on 229 corpus
+  lines over 9 documents, coverage is 0.5808 with recall 1.0, precision 1.0 and
+  0 false facts. 20,000 candidates are gated and stored in about 1 s (1.09 s
+  measured here), all 20,000 of them.
+- New [docs/PARSING.md](docs/PARSING.md): the propose-then-prove design, every
+  gate rule, the three tiers, conflicts, provenance and the cascade.
+  [docs/CLI.md](docs/CLI.md) documents `extractors` and `ingest-triples`.
+
 ## Round 14 — document corpus, binary name index, compact dry run
 
 - `./loom bench-docs --json` runs the labelled document corpus
