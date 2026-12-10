@@ -254,7 +254,11 @@ def main(argv=None):
     pmcp.set_defaults(fn=cmd_mcp)
 
     for sp in sub.choices.values():
-        sp.add_argument("--pretty", action="store_true", help="indent JSON output")
+        # default=SUPPRESS, so a global --pretty before the command is not
+        # reset to False by the subparser (round-4 review: ./loom --pretty
+        # stats used to print compact JSON and say nothing)
+        sp.add_argument("--pretty", action="store_true", default=argparse.SUPPRESS,
+                        help="indent JSON output (also accepted before the command)")
     args = p.parse_args(argv)
     try:
         return args.fn(args)
