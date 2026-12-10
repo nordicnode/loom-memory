@@ -52,7 +52,8 @@ def cmd_ingest(args):
 
 
 def cmd_ingest_text(args):
-    return emit(loom_core.ingest_text(args.text, args.store), args.pretty)
+    return emit(loom_core.ingest_text(args.text, args.store,
+                                      resolve_pronouns=args.resolve_pronouns), args.pretty)
 
 
 def cmd_query(args):
@@ -244,6 +245,9 @@ def main(argv=None):
 
     pit = sub.add_parser("ingest-text", help="extract facts from simple prose/triple lines, then ingest")
     pit.add_argument("--text", required=True); pit.add_argument("--store", required=True)
+    pit.add_argument("--resolve-pronouns", action="store_true",
+                     help="attach he/she/they/it to the one subject of the sentence before it "
+                          "in the same paragraph (off by default)")
     pit.set_defaults(fn=cmd_ingest_text)
 
     pq = sub.add_parser("query", help="lookup by entity+attribute, by entity alone, or by value (reverse)")
