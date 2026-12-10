@@ -14,6 +14,7 @@ Examples:
   ./loom aliases --store /tmp/opencode/store
   ./loom explain --store /tmp/opencode/store --entity "Ada Lovelace" --attr employer
   ./loom update --store /tmp/opencode/store --entity "Ada Lovelace" --attr employer --value "Analytical Engines Ltd"
+  ./loom update-batch --store /tmp/opencode/store --csv changes.csv      # many updates, one process
   ./loom stats --store /tmp/opencode/store
   ./loom stores --root /tmp/opencode
   ./loom mcp            # run the MCP server on stdio
@@ -26,6 +27,7 @@ successful answers: {"answered": false, "how": "ambiguous"|"abstain"}.
 import argparse, json, os, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import loom_core
+import loom_schema
 from linkutil import find_entity, load_persisted_linker
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -113,6 +115,10 @@ def cmd_update(args):
                                       create_entity=args.create_entity,
                                       create_attribute=args.create_attribute,
                                       source=args.source, confidence=args.confidence), args.pretty)
+
+
+def cmd_update_batch(args):
+    return emit(loom_schema.update_batch(args.store, args.csv, source=args.source), args.pretty)
 
 
 def cmd_merge(args):
@@ -279,6 +285,12 @@ def main(argv=None):
     pu.add_argument("--create-entity", action="store_true", help="add the entity first if unknown")
     pu.add_argument("--create-attribute", action="store_true", help="add the attribute first if unknown")
     pu.set_defaults(fn=cmd_update)
+
+    pub = sub.add_parser("update-batch",
+                         help="apply many entity,attribute,value updates in one process")
+    pub.add_argument("--store", required=True); pub.add_argument("--csv", required=True)
+    pub.add_argument("--source", default=None, help="provenance source label recorded per fact")
+    pub.set_defaults(fn=cmd_update_batch)
 
     pm = sub.add_parser("merge", help="bulk-merge a CSV of facts into an existing store")
     pm.add_argument("--store", required=True); pm.add_argument("--csv", required=True)
