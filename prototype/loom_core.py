@@ -10,6 +10,7 @@ from collections import defaultdict
 from contextlib import contextmanager
 
 import numpy as np
+import fastidx
 from loom import Lattice
 from linkutil import (Linker2, build_csr, find_entity,
                       load_persisted_linker, normalize, trigrams)
@@ -83,7 +84,7 @@ def _write_linker_files(store, names):
 _STORE_CACHE = {}
 _STORE_FILES = ("manifest.json", "lattice.npz", "persons.tsv", "persons.npz",
                 "linker.json", "linker.npz", "ambiguous.npy", "provenance.jsonl",
-                "aliases.json")
+                "aliases.json", fastidx.NAME_FILE, fastidx.VALUE_FILE)
 
 
 def _store_sig(store):
@@ -209,6 +210,21 @@ def _invalidate_cache(store):
 
 
 def _write_manifest(store, man):
+    """Write the manifest, and the binary index files when the store has them.
+
+    A store above `fastidx.LARGE_NAMES` keeps its name list in `names.idx` and
+    its value vocabulary in `values.idx`, so the manifest stays small and
+    readable and a cold query does not parse 2 MB of JSON (round-14 review).
+    """
+    man = dict(man)
+    names = man.pop("_names", None)
+    if man.get("index"):
+        if names is None:
+            names = _store_names(store, man)
+        vocab = man.pop("vocab", None) or {}
+        fastidx.write_name_index(store, names)
+        fastidx.write_values(store, vocab, man["attrs"])
+    man = {k: v for k, v in man.items() if not k.startswith("_")}
     tmp = os.path.join(store, "manifest.json.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(man, f, ensure_ascii=False); f.flush(); os.fsync(f.fileno())
@@ -222,15 +238,38 @@ def load_store(store, writable=False):
     try:
         with open(mpath, encoding="utf-8") as f:
             man = json.load(f)
-        for k in ("depth", "ent_bits", "attrs", "vocab"):
+        for k in ("depth", "ent_bits", "attrs"):
             if k not in man:
                 raise ValueError(f"manifest missing required field {k!r}")
+        if "vocab" not in man and not man.get("index"):
+            # an index store keeps its vocabulary in values.idx instead
+            raise ValueError("manifest missing required field 'vocab'")
         lat = Lattice.load(os.path.join(store, man.get("lattice_file", "lattice.npz")),
                            for_query=not writable)
     except (ValueError, KeyError, OSError, EOFError, Exception) as e:
         if isinstance(e, ValueError) and "corrupt store" in str(e):
             raise
         raise ValueError(f"corrupt store at {store}: {type(e).__name__}: {e}") from e
+    if man.get("index") and fastidx.has_index(store):
+        try:
+            man["vocab"] = fastidx.LazyVocab(store, man["attrs"])
+        except Exception as e:
+            raise ValueError(f"corrupt store at {store}: value index unreadable: {e}") from e
+    elif man.get("index") or int(man.get("n_persons") or 0) > fastidx.LARGE_NAMES:
+        # A store written before the binary index: build it on this first open
+        # and say so in the next result. A read-only store keeps answering from
+        # the JSON manifest (round-14 review).
+        try:
+            names = _store_names(store, man)
+            man["index"] = {"names": fastidx.NAME_FILE, "values": fastidx.VALUE_FILE,
+                            "format": "csr1", "n_names": len(names)}
+            man["_names"] = names
+            man["_index_built"] = True
+            _write_manifest(store, man)
+            man["vocab"] = fastidx.LazyVocab(store, man["attrs"])
+            _invalidate_cache(store)
+        except OSError:
+            pass
     return man, lat
 
 
@@ -467,6 +506,18 @@ def _build_store(people, attrs, store, max_persons=None, source_csv=None, skippe
            "bytes_per_fact": round(lat.storage_bytes() / len(keys), 2),
            "nodes": lat.n_nodes, "lattice_file": "lattice.npz", "source_csv": source_csv,
            "skipped_rows": skipped_rows, "roots": [lat.root]}
+    _large = len(persons) > fastidx.LARGE_NAMES
+    if _large:
+        # Round 14: above 20k names the name list and the value vocabulary move
+        # to binary CSR files, and the token/trigram linker is not built: it
+        # cost 22 MB of the 37 MB store at 200k names. Exact lookups read
+        # names.idx; a name that is not an exact match abstains.
+        man["format"] = 4
+        man["index"] = {"names": fastidx.NAME_FILE, "values": fastidx.VALUE_FILE,
+                        "format": "csr1", "n_names": len(persons)}
+        man.pop("persons_file", None)
+        man.pop("linker_file", None)
+        man["_names"] = [e["name"] for e in persons]
     if "dob" in attrs:
         man["dob_offset"] = DOB_OFFSET
     with _store_lock(store):
@@ -476,7 +527,8 @@ def _build_store(people, attrs, store, max_persons=None, source_csv=None, skippe
         amb_path = os.path.join(store, "ambiguous.npy")
         np.save(amb_path + ".tmp.npy", np.array(sorted(ambiguous_keys), dtype=np.uint64))
         os.replace(amb_path + ".tmp.npy", amb_path)
-        _write_linker_files(store, [e["name"] for e in persons])
+        if not _large:
+            _write_linker_files(store, [e["name"] for e in persons])
         _write_manifest(store, man)
     _invalidate_cache(store)
     total_b = _store_total_bytes(store)
@@ -499,7 +551,10 @@ TEXT_PATTERNS = [
     # organisation and the person. The role word is the attribute.
     (r"(?:(?:The|the) )?(?P<a>CEO|CFO|CTO|COO|founder|co-founder|president|chairman"
      r"|chairwoman|director|head) of (?P<e>.+?) (?:is|was) (?P<v>[^.]+)$", None),
-    (r"(?P<e>.+?) (?:is|was|has been|have been) headquartered in (?P<v>[^.]+)$", "headquarters"),
+    # Round 14: "Barnes and Noble are headquartered in New York" is one company
+    # with a plural verb, so the plural form of the verb is accepted here; the
+    # subject stays whole (see the guard in _match_sentence).
+    (r"(?P<e>.+?) (?:is|was|are|were|has been|have been) headquartered in (?P<v>[^.]+)$", "headquarters"),
     (r"(?P<e>.+?)'s headquarters (?:is|are) in (?P<v>[^.]+)$", "headquarters"),
     (r"(?P<e>.+?) has a population of (?P<v>[\d,]+)$", "population"),
     (r"(?:The )?population of (?P<e>.+?) is (?P<v>[\d,]+)$", "population"),
@@ -728,6 +783,13 @@ def _match_sentence(sentence, _depth=0):
             if vm:
                 plural = vm.group(1) in {"are", "were", "have"}
                 break
+        if plural and a in ("headquarters", "employer"):
+            # Round 14: a company name holds "and" (Procter and Gamble, Barnes
+            # and Noble). A headquarters or employer sentence never splits its
+            # subject, even with a plural verb, so the fact is stored and the
+            # name stays one entity. A list of two companies in such a sentence
+            # is stored as one name: a miss, never a wrong fact.
+            plural = False
         ents = [e for e in _entity_candidates(m.group("e"), plural)
                 if e and e.lower() not in {"the", "a", "an"}]
         if not ents:
@@ -778,6 +840,59 @@ def _match_sentence(sentence, _depth=0):
     return None
 
 
+_MD_HEADING = re.compile(r"#{1,6}\s")
+_MD_BULLET = re.compile(r"(?:[-*+]|\d{1,2}[.)])\s+")
+_MD_URL = re.compile(r"(?:https?://|www\.)", re.I)
+_MD_CODE = re.compile(r"^[A-Za-z_][\w.]*\s*\(.*\)\s*$")
+
+
+def document_lines(text):
+    """Split a document into content lines and skip the markdown blocks.
+
+    -> (lines, skipped_blocks, kinds), where lines is [(lineno, text, para)].
+    A heading, a code fence and its body, a table row and a line that carries a
+    URL are not read as sentences; each is counted, so a report can say what it
+    skipped instead of losing it silently. The marker of a bullet or a numbered
+    item is stripped, so the sentence under it is read like any other line.
+    A blank line still ends the paragraph (round-14 review).
+    """
+    lines, kinds = [], defaultdict(int)
+    para, fence = 0, False
+    for lineno, raw in enumerate(text.splitlines(), start=1):
+        ln = raw.strip()
+        if not ln:
+            para += 1
+            continue
+        if ln.startswith("```") or ln.startswith("~~~"):
+            fence = not fence
+            kinds["code_fence"] += 1
+            para += 1
+            continue
+        if fence:
+            kinds["code"] += 1
+            continue
+        if _MD_HEADING.match(ln):
+            kinds["heading"] += 1
+            continue
+        if ln.startswith("|") or ln.endswith("|"):
+            kinds["table_row"] += 1
+            continue
+        if _MD_CODE.match(ln):
+            # a bare call line is code a fence did not cover, not a claim
+            kinds["code"] += 1
+            continue
+        if _MD_URL.search(ln):
+            kinds["url"] += 1
+            continue
+        m = _MD_BULLET.match(ln)
+        if m:
+            ln = ln[m.end():].strip()
+            if not ln:
+                continue
+        lines.append((lineno, ln, para))
+    return lines, sum(kinds.values()), dict(kinds)
+
+
 def extract_text_facts(text, resolve_pronouns=False):
     """Pattern-based prose extraction. Returns (rows, stats).
 
@@ -800,14 +915,7 @@ def extract_text_facts(text, resolve_pronouns=False):
     """
     rows, matched = [], 0
     questions = negations = hedged = pronouns = coref = skipped_nonfacts = 0
-    lines = []
-    para = 0
-    for lineno, raw in enumerate(text.splitlines(), start=1):
-        ln = raw.strip()
-        if not ln:
-            para += 1  # a blank line ends the paragraph
-            continue
-        lines.append((lineno, ln, para))
+    lines, skipped_blocks, skipped_kinds = document_lines(text)
     unmatched_lines = []
     prev_subject, prev_para = None, None
     for lineno, ln, ln_para in lines:
@@ -895,7 +1003,8 @@ def extract_text_facts(text, resolve_pronouns=False):
     stats = {"lines": len(lines), "matched": matched, "unmatched": len(lines) - matched,
              "facts": len(rows), "questions": questions, "negations": negations,
              "hedged": hedged, "pronouns": pronouns, "coref": coref,
-             "skipped_nonfacts": skipped_nonfacts, "unmatched_lines": shown}
+             "skipped_nonfacts": skipped_nonfacts, "skipped_blocks": skipped_blocks,
+             "skipped_kinds": skipped_kinds, "unmatched_lines": shown}
     if len(unmatched_lines) > len(shown):
         stats["unmatched_lines_truncated"] = True
     return rows, stats
@@ -1183,6 +1292,8 @@ def delete_fact(store, entity, attr, source=None):
 
 
 def _store_names(store, man):
+    if man.get("index") and fastidx.has_index(store):
+        return fastidx.NamesView(store)
     if str(man.get("persons_file", "")).endswith(".npz"):
         d = np.load(os.path.join(store, man["persons_file"]))
         off, blob = d["offsets"].tolist(), d["bytes"]
@@ -1250,7 +1361,9 @@ def add_entity(store, name):
                 return {"added": False, "how": "exists", "entity": n, "index": i}
         if len(names) < (1 << int(man["ent_bits"])):
             new_names = names + [name]
-            if man.get("format", 1) >= 2:
+            if man.get("index"):
+                man["_names"] = new_names  # _write_manifest rewrites names.idx
+            elif man.get("format", 1) >= 2:
                 _write_linker_files(store, new_names)
                 man["format"] = 3; man["persons_file"] = "persons.npz"; man["linker_file"] = "linker.npz"
             else:
@@ -1386,6 +1499,7 @@ def merge_csv(store, csv_path, source=None):
         # append path: extend schema in memory, apply updates on the loaded lattice
         for a in new_attrs:
             man["attrs"].append(a); man["vocab"][a] = []
+        names = list(names)  # a NamesView over names.idx is read-only
         for nm in new_entities:
             name_to_idx[normalize(nm)] = len(names); names.append(nm)
         amb = _load_ambiguous(store)
@@ -1414,7 +1528,9 @@ def merge_csv(store, csv_path, source=None):
         man["n_persons"] = len(names)
         man["n_facts"] = int(man.get("n_facts", 0)) + sum(1 for ev in events if ev["previous_value"] is None)
         lat.save(os.path.join(store, man.get("lattice_file", "lattice.npz")))
-        if man.get("format", 1) >= 2:
+        if man.get("index"):
+            man["_names"] = names  # _write_manifest rewrites names.idx
+        elif man.get("format", 1) >= 2:
             _write_linker_files(store, names)
             man["format"] = 3; man["persons_file"] = "persons.npz"; man["linker_file"] = "linker.npz"
         else:
@@ -1449,7 +1565,14 @@ def store_stats(store):
                                 if os.path.exists(os.path.join(store, "ambiguous.npy"))
                                 else man.get("ambiguous_facts", 0)),
             "by_attribute": _facts_by_attribute(man, lat),
-            "roots": len(man.get("roots", [])), "skipped_rows": man.get("skipped_rows", 0),
+            "roots": len(man.get("roots", [])),
+            "oldest_root_ts": (entry["provenance"][0].get("ts")
+                               if entry.get("provenance") else None),
+            "name_index": {"file": (fastidx.NAME_FILE if man.get("index")
+                                    else man.get("persons_file")),
+                           "binary": bool(man.get("index")),
+                           "rebuilt_on_open": bool(man.get("_index_built"))},
+            "skipped_rows": man.get("skipped_rows", 0),
             "source_csv": man.get("source_csv")}
 
 
@@ -1471,7 +1594,7 @@ def list_stores(root):
     return {"root": root, "stores": out}
 
 
-def compact_store(store, keep_roots=1):
+def compact_store(store, keep_roots=1, dry_run=False):
     """Rewrite the store with only its newest `keep_roots` versions.
 
     Every update adds a root and no root is ever removed, so a store that is
@@ -1492,8 +1615,11 @@ def compact_store(store, keep_roots=1):
     roots = list(man.get("roots") or [lat.root])
     bytes_before = _store_total_bytes(store)
     if len(roots) <= keep:
-        return {"ok": True, "bytes_before": bytes_before, "bytes_after": bytes_before,
-                "roots_before": len(roots), "roots_after": len(roots), "dropped_roots": 0}
+        out = {"ok": True, "bytes_before": bytes_before, "bytes_after": bytes_before,
+               "roots_before": len(roots), "roots_after": len(roots), "dropped_roots": 0}
+        if dry_run:
+            out["dry_run"] = True
+        return out
     names = _store_names(store, man)
     attrs = list(man["attrs"])
     first_kept = len(roots) - keep
@@ -1550,6 +1676,16 @@ def compact_store(store, keep_roots=1):
         if len(tmp_roots) != keep:
             raise ValueError(f"cannot compact {store}: the kept versions did not replay "
                              f"({len(tmp_roots)} roots instead of {keep}); the store is unchanged")
+        if dry_run:
+            # The rebuild above is real, so `bytes_after` is measured, not
+            # estimated. Only the copy beside the store is removed: the store
+            # itself is never touched (round-14 review).
+            bytes_after = _store_total_bytes(tmp)
+            shutil.rmtree(tmp, ignore_errors=True)
+            return {"ok": True, "dry_run": True, "store": store,
+                    "bytes_before": bytes_before, "bytes_after": bytes_after,
+                    "roots_before": len(roots), "roots_after": keep,
+                    "dropped_roots": len(roots) - keep}
         kept_events = []
         for ev in _load_provenance(store):
             ri = ev.get("root_index")
