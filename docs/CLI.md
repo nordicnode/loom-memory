@@ -1,14 +1,14 @@
 # CLI reference
 
 `./loom` is the only entry point. Every subcommand prints one JSON object on
-stdout and exits 0 on success, or prints `{"ok": false, "error": ...}` and exits
-1. `--pretty` indents the JSON before or after the subcommand.
+stdout and exits 0 on success, or prints `{"error": ...}` and exits 2. `--pretty`
+indents the JSON before or after the subcommand.
 
 ```
 usage: loom [-h] [--pretty]
             {ingest,ingest-text,query,query-text,alias,aliases,explain,update,
-             update-batch,merge,add-entity,add-attribute,delete,stats,stores,
-             demo,bench,test,ui,mcp} ...
+             update-batch,merge,add-entity,add-attribute,delete,stats,compact,
+             stores,demo,bench,test,ui,mcp} ...
 ```
 
 `--store PATH` names the store directory. It is created when the command writes,
@@ -33,6 +33,7 @@ and must already exist for a read.
 | `loom add-attribute` | add an attribute to the schema |
 | `loom explain` | the write history of one fact |
 | `loom stats` | counts, sizes, bytes per fact |
+| `loom compact` | keep only the newest versions and drop the old roots |
 | `loom stores` | list the stores under a directory |
 | `loom bench` | run the benchmark |
 | `loom test` | run the correctness suite |
@@ -45,9 +46,9 @@ Ingest the bundled Wikidata sample and answer three questions.
 
 ```bash
 ./loom demo
-# {"ok": true, "store": "/tmp/opencode/loom_demo_store", "ingested": 200000,
-#  "answers": [{"question": "When was A. Charles Muller born?",
-#               "answered": true, "how": "exact", "value": "1953"}, ...]}
+# {"store": "/tmp/opencode/loom_demo_store", "source": "data/wikidata_people.csv",
+#  "demo_answers": [{"question": "When was Ada Lovelace born?", "answered": true,
+#                   "how": "exact", "attribute": "dob", "value": "1815"}, ...]}
 ```
 
 ## loom ingest
@@ -56,10 +57,9 @@ Read a CSV of `entity,attribute,value` rows. A header row is optional.
 
 ```bash
 ./loom ingest --csv facts.csv --store ./s
-# {"ok": true, "facts": 120, "persons": 40, "csv": "facts.csv", "store": "./s"}
+# {"ok": true, "store": "./s", "persons": 40, "facts": 120, "depth": 6,
+#  "bytes_per_fact": 6.9, "ambiguous_facts": 0, "skipped_rows": 0}
 ```
-
-`--create` adds unknown entities and attributes instead of rejecting them.
 
 ## loom ingest-text
 
@@ -69,9 +69,10 @@ sentence forms.
 
 ```bash
 ./loom ingest-text --text notes.txt --store ./s --resolve-pronouns
-# {"ok": true, "extract": {"lines": 3, "matched": 3, "unmatched": 0, "facts": 8,
-#   "questions": 0, "negations": 0, "hedged": 0, "pronouns": 0, "coref": 0,
-#   "skipped_nonfacts": 0, "unmatched_lines": []},
+# {"ok": true, "store": "./s",
+#  "extract": {"lines": 3, "matched": 3, "unmatched": 0, "facts": 8,
+#              "questions": 0, "negations": 0, "hedged": 0, "pronouns": 0,
+#              "coref": 0, "skipped_nonfacts": 0, "unmatched_lines": []},
 #  "triples_csv": "./s_extracted.csv", "persons": 5, "facts": 8}
 ```
 
@@ -87,7 +88,7 @@ Three shapes: one entity and one attribute, one attribute and one value
 ./loom query --store ./s --entity "Ada Lovelace" --attr employer
 # {"answered": true, "how": "exact", "entity": "Ada Lovelace",
 #  "attribute": "employer", "value": "Analytical Engines Ltd",
-#  "root_index": 0, "provenance": {"op": "ingest", ...}}
+#  "provenance": {"op": "ingest", "root_index": 0, ...}}
 
 ./loom query --store ./s --attr employer --value Google
 # {"answered": true, "how": "reverse", "attribute": "employer",
@@ -122,8 +123,8 @@ Change one fact. The old value stays readable at the previous root.
 
 ```bash
 ./loom update --store ./s --entity Lyon --attr population --value 535000
-# {"ok": true, "updated": true, "root_index": 1, "entity": "Lyon",
-#  "attribute": "population", "value": "535000"}
+# {"updated": true, "entity": "Lyon", "attribute": "population",
+#  "previous_value": "520000", "root_index": 1, "value": "535000"}
 ```
 
 ## loom update-batch
@@ -145,7 +146,8 @@ Add facts from a CSV to a store that already exists.
 
 ```bash
 ./loom merge --store ./s --csv more_facts.csv
-# {"ok": true, "merged": 55, "skipped_rows": 0, "facts": 175}
+# {"merged": true, "facts": 55, "skipped_rows": 0, "overwritten": 3,
+#  "new_entities": ["Grace Hopper"], "rebuilt": false, "root_index": 4}
 ```
 
 ## loom delete
@@ -155,8 +157,8 @@ an older one.
 
 ```bash
 ./loom delete --store ./s --entity Lyon --attr population
-# {"ok": true, "deleted": true, "entity": "Lyon", "attribute": "population",
-#  "root_index": 2}
+# {"deleted": true, "entity": "Lyon", "attribute": "population",
+#  "previous_value": "535000", "root_index": 2}
 ```
 
 ## loom alias / loom aliases
@@ -165,7 +167,8 @@ Register synonyms so every command lands on the same attribute.
 
 ```bash
 ./loom alias --store ./s --attribute employer --alias works_at --alias company
-# {"ok": true, "attribute": "employer", "aliases": ["works_at", "company"]}
+# {"ok": true, "attribute": "employer", "aliases": {"company": "employer",
+#  "works_at": "employer"}}
 
 ./loom aliases --store ./s
 # {"aliases": {"company": "employer", "works_at": "employer"},
@@ -181,10 +184,10 @@ Grow the schema by one name. The store rebuilds only when it is full.
 
 ```bash
 ./loom add-entity --store ./s --name "New Person"
-# {"ok": true, "added": "New Person", "persons": 41, "rebuilt": false}
+# {"added": true, "entity": "New Person", "index": 40, "rebuilt": false}
 
 ./loom add-attribute --store ./s --attribute dob
-# {"ok": true, "added": "dob", "attributes": 6, "rebuilt": false}
+# {"added": true, "attribute": "dob", "index": 5, "rebuilt": false}
 ```
 
 ## loom explain
@@ -205,19 +208,41 @@ An unknown fact gives `"history": []` and exit 0.
 
 ```bash
 ./loom stats --store ./s
-# {"persons": 40, "facts": 120, "attributes": 5, "depth": 6,
-#  "bytes_per_fact": 6.9, "total_bytes_per_fact": 89.0,
-#  "roots": 1, "by_attribute": {"birthplace": 20, ...}}
+# {"store": "./s", "persons": 40, "facts": 120, "attrs": [...], "depth": 6,
+#  "nodes": 214, "bytes_per_fact": 6.9, "lattice_bytes": 828,
+#  "store_bytes_total": 10680, "total_bytes_per_fact": 89.0,
+#  "ambiguous_facts": 0, "by_attribute": {"birthplace": 20, ...}, "roots": 1}
 ```
 
 `bytes_per_fact` is the lattice alone; `total_bytes_per_fact` counts every file
 in the store.
 
+## loom compact
+
+Every update adds a root. `compact` keeps the newest versions and drops the
+rest, so a store that is written to often does not grow without limit.
+
+```bash
+./loom compact --store ./s                    # keep the newest version only
+./loom compact --store ./s --keep-roots 5     # keep the last five versions
+# {"ok": true, "store": "./s", "bytes_before": 57453, "bytes_after": 6586,
+#  "roots_before": 201, "roots_after": 1, "dropped_roots": 200}
+```
+
+Answers do not change, a deleted fact stays deleted, and the alias map
+survives. With `--keep-roots N`, `--root 0` to `--root N-1` on the compacted
+store answer the last N states. A second run is a no-op and reports
+`dropped_roots: 0` with the same size.
+
+The new store is built beside the old one and swapped in at the end, so a
+failure leaves the original untouched. `--keep-roots 0` and a store that does
+not exist are clean errors (exit 2).
+
 ## loom stores
 
 ```bash
 ./loom stores --root ./
-# {"stores": [{"store": "./s", "facts": 120}, ...]}
+# {"root": "./", "stores": [{"path": "./s", "facts": 120, "persons": 40, ...}]}
 ```
 
 ## loom bench
@@ -233,13 +258,13 @@ in the store.
 ./loom test
 ```
 
-Runs the Python correctness suite and prints its result.
+Runs the Python correctness suite and returns its exit code.
 
 ## loom ui
 
 ```bash
 ./loom ui                      # http://127.0.0.1:8765
-./loom ui --port 9000 --root /tmp
+./loom ui --port 9000 --store ./s
 ```
 
 Paths are confined to `LOOM_UI_ROOT` (default: the repo plus the system temp
