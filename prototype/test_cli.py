@@ -391,4 +391,29 @@ missing = [c for c in ("merge", "stats", "stores", "bench", "test")
            if ("./loom " + c) not in readme]
 check("R14 README documents merge/stats/stores/bench/test", not missing, missing)
 
+# R15 (round 5): one sentence can state two facts. "born in Paris in 1815"
+# keeps the place and the year; "died in Paris in 1852" keeps place and year.
+two_doc = os.path.join(tmp, "twofacts.txt")
+with open(two_doc, "w") as f:
+    f.write("Ada Lovelace was born in Paris in 1815.\n"
+            "Ada Lovelace died in Paris in 1852.\n"
+            "Alan Turing was born in 1815 in London.\n")
+two_store = os.path.join(tmp, "twostore")
+rc, out = run("ingest-text", "--text", two_doc, "--store", two_store)
+check("R15 two-fact sentences ingest", rc == 0 and out.get("extract", {}).get("matched") == 3, out)
+rc, out = run("query", "--store", two_store, "--entity", "Ada Lovelace", "--attr", "dob")
+check("R15 'born in Paris in 1815' keeps the year", out.get("value") == "1815", out)
+rc, out = run("query", "--store", two_store, "--entity", "Ada Lovelace", "--attr", "birthplace")
+check("R15 'born in Paris in 1815' keeps the place", out.get("value") == "Paris", out)
+rc, out = run("query", "--store", two_store, "--entity", "Ada Lovelace", "--attr", "dod")
+check("R15 'died in Paris in 1852' keeps the year", out.get("value") == "1852", out)
+rc, out = run("query", "--store", two_store, "--entity", "Ada Lovelace", "--attr", "deathplace")
+check("R15 'died in Paris in 1852' keeps the place", out.get("value") == "Paris", out)
+rc, out = run("query", "--store", two_store, "--entity", "Alan Turing", "--attr", "dob")
+check("R15 'born in 1815 in London' keeps the year", out.get("value") == "1815", out)
+rc, out = run("query", "--store", two_store, "--entity", "Alan Turing", "--attr", "birthplace")
+check("R15 'born in 1815 in London' keeps the place", out.get("value") == "London", out)
+rc, out = run("query", "--store", date_store, "--entity", "Marie Curie", "--attr", "dob")
+check("R15 bare 'born in 1867' is still only a year", out.get("value") == "1867", out)
+
 print("ALL CLI TESTS PASSED")
