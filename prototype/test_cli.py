@@ -284,4 +284,93 @@ check("R8 headerless values stored", out.get("value") == "2100000", out)
 rc, out = run("merge", "--store", nohdr_store, "--csv", nohdr)
 check("R8 headerless merge works", rc == 0 and out.get("merged") is True and out.get("facts") == 2, out)
 
+# R9 (round 3): a fuzzy match that is not clearly ahead of a neighbour must
+# abstain. "John Smyth" is close to both stored names.
+lnk_csv = os.path.join(tmp, "link.csv")
+with open(lnk_csv, "w", newline="") as f:
+    w = csv.writer(f); w.writerows([["entity", "attribute", "value"],
+                                    ["John Smith", "employer", "Acme"],
+                                    ["Jon Smith", "employer", "Globex"],
+                                    ["Jane Doe", "employer", "Initech"]])
+lnk_store = os.path.join(tmp, "linkstore")
+run("ingest", "--csv", lnk_csv, "--store", lnk_store)
+rc, out = run("query-text", "--store", lnk_store, "--question", "Who does John Smith work for?")
+check("R9 exact name still resolves next to a near-duplicate",
+      out.get("value") == "Acme" and out.get("entity") == "John Smith", out)
+rc, out = run("query-text", "--store", lnk_store, "--question", "Who does Jon Smith work for?")
+check("R9 second near-duplicate resolves to its own fact",
+      out.get("value") == "Globex" and out.get("entity") == "Jon Smith", out)
+rc, out = run("query-text", "--store", lnk_store, "--question", "Who does John Smyth work for?")
+check("R9 one-edit name between two rivals abstains",
+      rc == 0 and out.get("answered") is False and out.get("how") == "ambiguous", out)
+solo_csv = os.path.join(tmp, "solo.csv")
+with open(solo_csv, "w", newline="") as f:
+    w = csv.writer(f); w.writerows([["entity", "attribute", "value"],
+                                    ["John Smith", "employer", "Acme"]])
+solo_store = os.path.join(tmp, "solostore")
+run("ingest", "--csv", solo_csv, "--store", solo_store)
+rc, out = run("query-text", "--store", solo_store, "--question", "Who does John Smyth work for?")
+check("R9 a near-miss with no rival still resolves (fuzzy, flagged)",
+      out.get("value") == "Acme" and out.get("fuzzy_link") is True, out)
+
+# R10 (round 3): a written-out date of birth/death is not thrown away.
+date_doc = os.path.join(tmp, "dates.txt")
+with open(date_doc, "w") as f:
+    f.write("Ada Lovelace was born on 10 December 1815.\n"
+            "Charles Babbage was born on 1791-12-26.\n"
+            "Alan Turing died on 7 June 1954.\n"
+            "Marie Curie was born in 1867.\n"
+            "Marie Curie was born in Warsaw.\n")
+date_store = os.path.join(tmp, "datestore")
+rc, out = run("ingest-text", "--text", date_doc, "--store", date_store)
+check("R10 all five date/birth lines ingest", rc == 0 and out.get("extract", {}).get("matched") == 5, out)
+rc, out = run("query", "--store", date_store, "--entity", "Ada Lovelace", "--attr", "dob")
+check("R10 'born on 10 December 1815' answers dob", out.get("value") == "1815", out)
+rc, out = run("query", "--store", date_store, "--entity", "Ada Lovelace", "--attr", "birthdate")
+check("R10 full date is kept as written", out.get("value") == "10 December 1815", out)
+rc, out = run("query", "--store", date_store, "--entity", "Charles Babbage", "--attr", "birthdate")
+check("R10 ISO date is kept as written", out.get("value") == "1791-12-26", out)
+rc, out = run("query", "--store", date_store, "--entity", "Alan Turing", "--attr", "dod")
+check("R10 'died on' keeps the date", out.get("value") == "7 June 1954", out)
+rc, out = run("query", "--store", date_store, "--entity", "Marie Curie", "--attr", "dob")
+check("R10 'born in 1867' still a dob", out.get("value") == "1867", out)
+rc, out = run("query", "--store", date_store, "--entity", "Marie Curie", "--attr", "birthplace")
+check("R10 'born in Warsaw' still a birthplace", out.get("value") == "Warsaw", out)
+
+# R11 (round 3): "X is the capital of Y".
+cap_doc = os.path.join(tmp, "capitals.txt")
+with open(cap_doc, "w") as f:
+    f.write("Paris is the capital of France.\nThe capital of Italy is Rome.\n")
+cap_store = os.path.join(tmp, "capstore")
+rc, out = run("ingest-text", "--text", cap_doc, "--store", cap_store)
+check("R11 capital lines ingest", rc == 0 and out.get("extract", {}).get("matched") == 2, out)
+rc, out = run("query", "--store", cap_store, "--entity", "Paris", "--attr", "capital_of")
+check("R11 'X is the capital of Y' -> X.capital_of = Y", out.get("value") == "France", out)
+rc, out = run("query", "--store", cap_store, "--entity", "Italy", "--attr", "capital")
+check("R11 'The capital of Y is X' still -> Y.capital = X", out.get("value") == "Rome", out)
+
+# R12 (round 3): one location relation, one attribute name.
+loc_doc = os.path.join(tmp, "locations.txt")
+with open(loc_doc, "w") as f:
+    f.write("The Eiffel Tower is in Paris.\n"
+            "The Louvre is located in Paris.\n"
+            "The Pyramids are located in Egypt.\n"
+            "The Colosseum is situated in Italy.\n"
+            "The tower is in Paris.\n")
+loc_store = os.path.join(tmp, "locstore")
+rc, out = run("ingest-text", "--text", loc_doc, "--store", loc_store)
+check("R12 all location lines ingest", rc == 0 and out.get("extract", {}).get("matched") == 5, out)
+for ent, attr, val in [("Eiffel Tower", "located_in", "Paris"),
+                       ("Louvre", "located_in", "Paris"),
+                       ("Pyramids", "country", "Egypt"),
+                       ("Colosseum", "country", "Italy"),
+                       ("The tower", "located_in", "Paris")]:
+    rc, out = run("query", "--store", loc_store, "--entity", ent, "--attr", attr)
+    check(f"R12 location fact {ent}/{attr}", out.get("value") == val, out)
+rc, out = run("query", "--store", loc_store, "--entity", "The tower", "--attr", "country")
+check("R12 a non-country object is never answered as country", out.get("answered") is not True, out)
+rc, out = run("query", "--store", loc_store, "--entity", "Louvre", "--attr", "location")
+check("R12 no stray 'location' attribute is created",
+      out.get("answered") is False and out.get("how") == "unknown-attribute", out)
+
 print("ALL CLI TESTS PASSED")
