@@ -8,9 +8,13 @@ stdout is reserved exclusively for protocol messages; logs go to stderr.
 Tools (all paths are filesystem paths on the machine running this server):
   loom_ingest_csv    compile a CSV (wikidata_people format or entity,attribute,value) into a store
   loom_ingest_text   extract simple prose facts, then ingest
-  loom_query         exact entity+attribute lookup in a store
+  loom_query         exact entity+attribute lookup in a store (accepts registered aliases)
   loom_query_text    natural-question lookup (linker + lattice)
+  loom_query_texts   answer a list of natural questions in one call
   loom_update        persistent single-fact update (path-copying)
+  loom_alias         register attribute aliases (one relation, one name)
+  loom_aliases       list the attribute aliases of a store
+  loom_explain       history of one fact (ingest/update/delete, oldest first)
   loom_stats         describe a store
   loom_list_stores   list stores under a root directory
 
@@ -87,8 +91,9 @@ TOOLS = {
         "means there is no answer -- how is 'abstain'/'ambiguous' for an "
         "unknown or duplicated entity, 'ambiguous' with multi_valued=true when "
         "the fact holds several values, and 'unknown-attribute' (with the "
-        "available attribute list) for an attribute the store does not have. "
-        "Do not guess.",
+        "available attribute list plus close-name suggestions) for an attribute "
+        "the store does not have. A registered alias is accepted as the "
+        "attribute name. Do not guess.",
         _schema({"store_path": _str(), "entity": _str(), "attribute": _str(),
                  "root": {"type": "integer", "description": "temporal root index (0 = ingest snapshot); omit for latest"}},
                 ["store_path", "entity", "attribute"]),
@@ -159,6 +164,41 @@ TOOLS = {
         "List LOOM stores (directories containing manifest.json) under a root directory.",
         _schema({"root": _str()}, ["root"]),
         lambda a: loom_core.list_stores(check_path(a["root"], "root")),
+    ),
+    "loom_alias": (
+        "Register synonyms for one attribute, so every writer lands on the same "
+        "canonical attribute name. A clash with another attribute is an error, "
+        "never a silent overwrite.",
+        _schema({"store_path": _str(), "attribute": _str(),
+                 "aliases": {"type": "array", "items": {"type": "string"},
+                             "description": "alias names for this attribute"}},
+                ["store_path", "attribute", "aliases"]),
+        lambda a: loom_core.register_alias(check_path(a["store_path"], "store_path"),
+                                           a["attribute"], a["aliases"]),
+    ),
+    "loom_aliases": (
+        "List the attribute aliases of a store (alias -> attribute and attribute -> aliases).",
+        _schema({"store_path": _str()}, ["store_path"]),
+        lambda a: loom_core.list_aliases(check_path(a["store_path"], "store_path")),
+    ),
+    "loom_explain": (
+        "History of one fact: one entry per write (ingest/update/delete) with its "
+        "value, root index and timestamp, oldest first. An unknown fact returns "
+        "an empty history, not an error.",
+        _schema({"store_path": _str(), "entity": _str(), "attribute": _str()},
+                ["store_path", "entity", "attribute"]),
+        lambda a: loom_core.explain_fact(check_path(a["store_path"], "store_path"),
+                                         a["entity"], a["attribute"]),
+    ),
+    "loom_query_texts": (
+        "Answer a list of natural questions in one call (one store load). Returns "
+        "{results: [...]} in the same order; each result carries its question.",
+        _schema({"store_path": _str(),
+                 "questions": {"type": "array", "items": {"type": "string"},
+                               "description": "questions to answer, in order"}},
+                ["store_path", "questions"]),
+        lambda a: loom_core.query_text_batch(check_path(a["store_path"], "store_path"),
+                                             a["questions"]),
     ),
 }
 

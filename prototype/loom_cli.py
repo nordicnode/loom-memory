@@ -7,6 +7,10 @@ Examples:
   ./loom ingest-text --text data/sample_facts.txt --store /tmp/opencode/docstore
   ./loom query --store /tmp/opencode/store --entity "Ada Lovelace" --attr employer
   ./loom query-text --store /tmp/opencode/store --question "When was Ada Lovelace born?"
+  ./loom query-text --store /tmp/opencode/store --questions questions.txt
+  ./loom alias --store /tmp/opencode/store --attribute employer --alias works_at
+  ./loom aliases --store /tmp/opencode/store
+  ./loom explain --store /tmp/opencode/store --entity "Ada Lovelace" --attr employer
   ./loom update --store /tmp/opencode/store --entity "Ada Lovelace" --attr employer --value "Analytical Engines Ltd"
   ./loom stats --store /tmp/opencode/store
   ./loom stores --root /tmp/opencode
@@ -51,8 +55,39 @@ def cmd_query(args):
     return emit(loom_core.query_entity(args.store, args.entity, args.attr, root_index=args.root), args.pretty)
 
 
+def _read_questions(path):
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"no such questions file: {path}")
+    with open(path, encoding="utf-8-sig") as f:
+        qs = [ln.strip() for ln in f if ln.strip()]
+    if not qs:
+        raise ValueError(f"{path}: no questions (one question per line)")
+    return qs
+
+
 def cmd_query_text(args):
+    if args.questions and args.question:
+        raise ValueError("use either --question or --questions, not both")
+    if args.questions:
+        # one process, one store load: 100 questions stay far under a second
+        return emit(loom_core.query_text_batch(args.store, _read_questions(args.questions)),
+                    args.pretty)
+    if not args.question:
+        raise ValueError("either --question or --questions is required")
     return emit(loom_core.query_text(args.store, args.question, root_index=args.root), args.pretty)
+
+
+def cmd_alias(args):
+    return emit(loom_core.register_alias(args.store, args.attribute, args.alias), args.pretty)
+
+
+def cmd_aliases(args):
+    return emit(loom_core.list_aliases(args.store), args.pretty)
+
+
+def cmd_explain(args):
+    return emit(loom_core.explain_fact(args.store, args.entity, args.attr, root_index=args.root),
+                args.pretty)
 
 
 def cmd_delete(args):
@@ -194,9 +229,28 @@ def main(argv=None):
     pq.set_defaults(fn=cmd_query)
 
     pt = sub.add_parser("query-text", help="natural-question lookup (linker + lattice)")
-    pt.add_argument("--store", required=True); pt.add_argument("--question", required=True)
+    pt.add_argument("--store", required=True)
+    pt.add_argument("--question", default=None, help="one natural question")
+    pt.add_argument("--questions", default=None,
+                    help="file with one question per line; answers in the same order")
     pt.add_argument("--root", type=int, default=None, help="temporal root index")
     pt.set_defaults(fn=cmd_query_text)
+
+    pal = sub.add_parser("alias", help="register synonyms for one attribute (one relation, one name)")
+    pal.add_argument("--store", required=True); pal.add_argument("--attribute", required=True)
+    pal.add_argument("--alias", action="append", required=True,
+                     help="alias for the attribute; repeat for more")
+    pal.set_defaults(fn=cmd_alias)
+
+    pals = sub.add_parser("aliases", help="list the attribute aliases of a store")
+    pals.add_argument("--store", required=True)
+    pals.set_defaults(fn=cmd_aliases)
+
+    pex = sub.add_parser("explain", help="history of one fact (ingest/update/delete, oldest first)")
+    pex.add_argument("--store", required=True); pex.add_argument("--entity", required=True)
+    pex.add_argument("--attr", required=True)
+    pex.add_argument("--root", type=int, default=None, help="read the current value at this root")
+    pex.set_defaults(fn=cmd_explain)
 
     pu = sub.add_parser("update", help="persistent single-fact update (path-copying)")
     pu.add_argument("--store", required=True); pu.add_argument("--entity", required=True)
