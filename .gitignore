@@ -9,3 +9,4 @@ core/gpu_kernel.ll
 core/gpu_kernel.ptx
 data/imdb_names_sample.tsv
 data/imdb_titles_sample.tsv
+*.egg-info/

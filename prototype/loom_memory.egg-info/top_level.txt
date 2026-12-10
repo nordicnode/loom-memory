@@ -1,7 +1,0 @@
-linkutil
-loom
-loom_cli
-loom_core
-loom_fast
-mcp_server
-ui_server
