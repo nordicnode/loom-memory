@@ -159,4 +159,23 @@ check("H7 MCP default keeps the pronoun out",
 mcp_client.stdin.close()
 check("H7 MCP server exits cleanly", mcp_client.wait(timeout=30) == 0)
 
+# H8: a name with "and" stays one entity; a real list still expands.
+and_store = os.path.join(tmp, "and")
+rc, out = run("ingest-text", "--text", doc("and.txt",
+    "Barnes and Noble was founded in 1893.\n"
+    "Procter and Gamble is headquartered in Cincinnati.\n"
+    "Lyon, Nice and Marseille are in France.\n"),
+    "--store", and_store)
+check("H8 'Barnes and Noble' is one entity",
+      val(and_store, "Barnes and Noble", "founded") == "1893", out)
+check("H8 'Procter and Gamble' is one entity",
+      val(and_store, "Procter and Gamble", "headquarters") == "Cincinnati")
+check("H8 no half-name entity is stored",
+      val(and_store, "Barnes", "founded") is None
+      and val(and_store, "Procter", "headquarters") is None)
+check("H8 a comma list still expands",
+      [val(and_store, c, "located_in") for c in ("Lyon", "Nice", "Marseille")]
+      == ["France", "France", "France"],
+      [val(and_store, c, "located_in") for c in ("Lyon", "Nice", "Marseille")])
+
 print("\nALL HARD-SENTENCE TESTS PASSED")
