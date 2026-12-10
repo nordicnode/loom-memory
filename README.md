@@ -65,31 +65,17 @@ value.
 |---|---|
 | [docs/CLI.md](docs/CLI.md) | every subcommand, one example each, and the JSON shape |
 | [docs/PROSE.md](docs/PROSE.md) | the relation table, hedge rules, pronoun resolution, number and date normalisation |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | how the lattice works, the compiler, benchmark numbers, honest limits |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | how the lattice works, the compiler, benchmark numbers, honest limits, repository map, build targets |
 | [docs/AGENT.md](docs/AGENT.md) | MCP tools, the exact-fact memory pattern, abstention meanings |
 | [CHANGELOG.md](CHANGELOG.md) | release history |
 | [DESIGN.md](DESIGN.md) | full system design: principles, claims, roadmap, falsifiers |
 | [results/RESULTS.md](results/RESULTS.md) | benchmark logs and caveats |
 
-## Repository map
+## Build
 
-| Path | What |
-|---|---|
-| `prototype/` | Python lattice library, linker, CLI (`./loom`), MCP server, web UI, test suites |
-| `core/` | C engine, C library bindings, GPU kernels and host code |
-| `data/` | bundled Wikidata samples (CC0; see [data/DATA.md](data/DATA.md)) |
-| `results/` | raw benchmark logs and caveats |
-| `docs/` | the reference documents listed above |
-
-## Reproduce
-
-```bash
-make test          # twelve suites: library, CLI, MCP, web UI, prose, fuzz, oracle
-make bench-quick   # smoke benchmark
-make c             # C engine, 1M facts
-make lib           # C library for the faster Python build path
-make gpu           # rebuild the GPU kernel (needs ptxas, clang, llc)
-```
+The repository map, the build targets and the benchmark commands are in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). `make test` runs the twelve test
+suites.
 
 ## Licence
 
