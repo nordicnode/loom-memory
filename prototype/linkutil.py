@@ -352,6 +352,22 @@ def load_persisted_linker(store_dir, man):
     import json as _json, os as _os
     import numpy as _np
     linker_file = man.get("linker_file", "linker.json")
+    # self-heal (v10 bug): a format-2 store appended by an older merge has
+    # fresh .npz linker files but a stale manifest pointing at .tsv/.json.
+    # Prefer the npz linker when it holds more persons than the tsv.
+    if man.get("format", 1) == 2:
+        npz_linker = _os.path.join(store_dir, "linker.npz")
+        npz_persons = _os.path.join(store_dir, "persons.npz")
+        tsv_path = _os.path.join(store_dir, man.get("persons_file", "persons.tsv"))
+        if _os.path.exists(npz_linker) and _os.path.exists(npz_persons):
+            n_tsv = 0
+            if _os.path.exists(tsv_path):
+                with open(tsv_path, encoding="utf-8") as _f:
+                    n_tsv = sum(1 for _ in _f)
+            _pd = _np.load(npz_persons)
+            if len(_pd["offsets"]) - 1 > n_tsv:
+                linker_file = "linker.npz"
+                man = {**man, "persons_file": "persons.npz"}
     if man.get("format", 1) >= 2 and linker_file.endswith(".npz") \
             and _os.path.exists(_os.path.join(store_dir, linker_file)):
         pd = _np.load(_os.path.join(store_dir, man.get("persons_file", "persons.npz")))

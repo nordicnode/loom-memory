@@ -658,6 +658,7 @@ def add_entity(store, name):
             new_names = names + [name]
             if man.get("format", 1) >= 2:
                 _write_linker_files(store, new_names)
+                man["format"] = 3; man["persons_file"] = "persons.npz"; man["linker_file"] = "linker.npz"
             else:
                 man["persons"] = new_names
             man["n_persons"] = len(new_names)
@@ -803,6 +804,7 @@ def merge_csv(store, csv_path, source=None):
         lat.save(os.path.join(store, man.get("lattice_file", "lattice.npz")))
         if man.get("format", 1) >= 2:
             _write_linker_files(store, names)
+            man["format"] = 3; man["persons_file"] = "persons.npz"; man["linker_file"] = "linker.npz"
         else:
             man["persons"] = names
         np.save(os.path.join(store, "ambiguous.npy.tmp.npy"), np.array(sorted(amb), dtype=np.uint64))

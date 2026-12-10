@@ -1,5 +1,9 @@
 """CLI end-to-end regression tests (subprocess, temp stores). Run: python3 prototype/test_cli.py"""
 import csv, json, os, subprocess, sys, tempfile
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__))))
+import loom_core
+from linkutil import build_csr, normalize, trigrams
+from collections import defaultdict
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLI = [sys.executable, os.path.join(ROOT, "prototype", "loom_cli.py")]
@@ -59,4 +63,37 @@ rc, out = run("ingest-text", "--text", doc2, "--store", os.path.join(tmp, "docst
 check("ingest-text Lyon population clean", rc == 0 and out.get("extract", {}).get("matched") == 1)
 row = list(csv.DictReader(open(os.path.join(tmp, "docstore2_extracted.csv"))))
 check("entity is Lyon not The", row and row[0]["entity"] == "Lyon" and row[0]["value"] == "520,000")
+# v2-store merge regression (external review): append-path merge into a
+# format-2 store must migrate the manifest, not silently lose new entities
+v2store = os.path.join(tmp, "v2store")
+rc, out = run("ingest", "--csv", csv_path, "--store", v2store)
+man = json.load(open(os.path.join(v2store, "manifest.json")))
+names = loom_core._store_names(v2store, man)
+norms = [normalize(n) for n in names]
+with open(os.path.join(v2store, "persons.tsv"), "w", encoding="utf-8") as f:
+    for n, nn in zip(names, norms): f.write(f"{n}\t{nn}\n")
+ex, tok, tri = defaultdict(list), defaultdict(list), defaultdict(list)
+for i, nm in enumerate(norms):
+    ex[nm].append(i)
+    for t in sorted(set(nm.split())): tok[t].append(i)
+    for t in sorted(trigrams(nm)): tri[t].append(i)
+def _csr(d):
+    v, o, ids = build_csr(d); return {"vocab": v, "offsets": o, "ids": ids}
+json.dump({"exact": _csr(ex), "token": _csr(tok), "tri": _csr(tri)},
+          open(os.path.join(v2store, "linker.json"), "w"), ensure_ascii=False)
+man["format"] = 2; man["persons_file"] = "persons.tsv"; man["linker_file"] = "linker.json"
+json.dump(man, open(os.path.join(v2store, "manifest.json"), "w"))
+os.remove(os.path.join(v2store, "persons.npz")); os.remove(os.path.join(v2store, "linker.npz"))
+merge_csv_path = os.path.join(tmp, "merge2.csv")
+with open(merge_csv_path, "w", newline="") as f:
+    w = csv.writer(f); w.writerows([["entity", "attribute", "value"], ["Newbie", "population", "777"]])
+rc, out = run("merge", "--store", v2store, "--csv", merge_csv_path)
+check("v2 merge append reports success", rc == 0 and out.get("merged") and out.get("rebuilt") is False)
+rc, out = run("query", "--store", v2store, "--entity", "Newbie", "--attr", "population")
+check("v2 merge: new entity reachable", out.get("value") == "777")
+man_after = json.load(open(os.path.join(v2store, "manifest.json")))
+check("v2 merge migrates manifest to format 3", man_after.get("format") == 3)
+rc, out = run("add-entity", "--store", v2store, "--name", "Second Newbie")
+rc2, out2 = run("update", "--store", v2store, "--entity", "Second Newbie", "--attr", "population", "--value", "42")
+check("add-entity then update on migrated store", out2.get("updated") is True)
 print("ALL CLI TESTS PASSED")

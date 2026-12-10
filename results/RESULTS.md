@@ -199,8 +199,11 @@ value. C full-corpus verification at 1M facts after the fix: 0 errors
 **Query latency (the reload tax, fixed):** in-process `query_text` reloads
 the whole store per call unless cached. With the process-local store cache:
 20k-person store cold 64 ms → warm **0.11 ms/query**; 200k-person store
-cold 0.56 s → warm **0.06 ms/query** (measured). CLI invocations remain
-~0.2 s wall (interpreter + index load, once per process).
+cold 0.56 s → warm **0.06 ms/query** for templated questions (lookup-only
+path measured locally). Routing-inclusive natural questions on a 50k store
+measured externally at **1.45 ms/query** (1000 queries, 1.46 s) — still
+~80× the uncached ~115 ms, with routing (not the lattice walk) dominating.
+CLI invocations remain ~0.2 s wall (interpreter + index load, once per process).
 
 **Total store bytes vs lattice bytes (honest accounting):**
 
