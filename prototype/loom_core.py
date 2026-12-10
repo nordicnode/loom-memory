@@ -16,6 +16,7 @@ from linkutil import (Linker2, build_csr, find_entity,
 # the schema helpers are re-exported here for the CLI, the MCP server and the UI
 from loom_schema import (entity_facts as _entity_facts, entity_summary,
                          explain_fact, facts_by_attribute as _facts_by_attribute,
+                         is_hedged, is_pronoun_subject,
                          list_aliases, load_aliases, query_text_batch,
                          register_alias, reverse_from_question, reverse_lookup,
                          suggestions as _attr_suggestions)
@@ -667,12 +668,13 @@ def extract_text_facts(text):
     no fact, so a user can fix that line instead of guessing why it vanished.
     An `entity | attribute | value` line is taken as a literal triple.
 
-    A question line and a negated sentence never become a fact (round-6
-    review): both are skipped, counted in `questions` / `negations` and
-    listed in `unmatched_lines` with a `reason`, so nothing is silent.
+    A question line, a negated sentence, a hedged claim and a pronoun subject
+    never become a fact (rounds 6 and 10): each is skipped, counted in
+    `questions` / `negations` / `hedged` / `pronouns` and listed in
+    `unmatched_lines` with a `reason`, so nothing is silent.
     """
     rows, matched = [], 0
-    questions = negations = skipped_nonfacts = 0
+    questions = negations = hedged = pronouns = skipped_nonfacts = 0
     lines = []
     for lineno, raw in enumerate(text.splitlines(), start=1):
         ln = raw.strip()
@@ -688,6 +690,13 @@ def extract_text_facts(text):
                 continue
             unmatched_lines.append({"line": lineno, "text": ln, "reason": "bad-triple"})
             continue
+        # round 10: one hedge anywhere in the line and nothing is stored, so no
+        # hedge word can leak into an entity name ("Some", "Perhaps Lyon")
+        if is_hedged(ln):
+            hedged += 1
+            skipped_nonfacts += 1
+            unmatched_lines.append({"line": lineno, "text": ln, "reason": "hedged"})
+            continue
         hit = False
         only_skipped, skipped_kind = True, None
         for sentence in _SENTENCE_SPLIT.split(ln):
@@ -701,8 +710,14 @@ def extract_text_facts(text):
                 negations += 1
                 skipped_kind = "negated"
                 continue
-            only_skipped = False
             got = _match_sentence(sentence)
+            if got and all(is_pronoun_subject(g[0]) for g in got):
+                # "She worked for Microsoft" names no entity: the caller must
+                # resolve the pronoun, so this line is skipped and counted
+                pronouns += 1
+                skipped_kind = "pronoun"
+                continue
+            only_skipped = False
             if got:
                 for ent, a, v in got:
                     rows.append({"entity": ent, "attribute": a, "value": v})
@@ -718,6 +733,7 @@ def extract_text_facts(text):
     shown = unmatched_lines[:MAX_REPORTED_UNMATCHED]
     stats = {"lines": len(lines), "matched": matched, "unmatched": len(lines) - matched,
              "facts": len(rows), "questions": questions, "negations": negations,
+             "hedged": hedged, "pronouns": pronouns,
              "skipped_nonfacts": skipped_nonfacts, "unmatched_lines": shown}
     if len(unmatched_lines) > len(shown):
         stats["unmatched_lines_truncated"] = True
@@ -728,11 +744,12 @@ def ingest_text_content(text, store):
     rows, stats = extract_text_facts(text)
     if not rows:
         if stats["lines"] and stats["skipped_nonfacts"] == stats["lines"]:
-            # every line is a question or a negative claim: the extractor read
-            # the input and found nothing to store. That is not a failure.
+            # every line is a question, a negative claim, a hedge or a pronoun
+            # subject: the extractor read the input and found nothing to store.
             return {"ok": True, "store": store, "extract": stats, "triples_csv": None,
                     "persons": 0, "facts": 0,
-                    "note": "no facts stored: every line is a question or a negative claim"}
+                    "note": "no facts stored: every line is a question, a negative claim, "
+                            "a hedged claim or a pronoun subject"}
         raise ValueError("no facts matched the built-in patterns "
                          f"(lines={stats['lines']}, unmatched={stats['unmatched']}); "
                          "use CSV triples ingest for arbitrary facts")
