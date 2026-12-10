@@ -148,7 +148,7 @@ ATTR_SYNONYMS = {
     "deathyear": ["when did", "die", "died", "death"],
     "death": ["die", "died", "death", "when did"],
     "capital": ["capital"],
-    "population": ["population", "inhabitant", "residents"],
+    "population": ["population", "inhabitant", "residents", "how many people", "people"],
     "occupation": ["occupation", "profession", "does for a living", "job"],
     "profession": ["profession", "occupation", "does for a living", "for a living"],
     "primaryprofession": ["profession", "occupation", "for a living", "does for a living"],
@@ -200,6 +200,8 @@ def parse_attr_for(q, attrs):
             return uniq(lambda a: a.lower() == "dob" or ("birth" in _attr_tokens(a) and "year" in _attr_tokens(a)))
         if "where" in qtoks:
             return uniq(lambda a: "birthplace" in _attr_tokens(a) or a.lower() == "birthplace")
+    if "how many" in ql:
+        return uniq(lambda a: "population" in _attr_tokens(a) or a.lower() == "population")
     if qtoks & {"living", "profession", "occupation"} or "for a living" in ql:
         return uniq(lambda a: bool(set(_attr_tokens(a)) & {"profession", "occupation", "primaryprofession"}))
     # scoring fallback: distinctive attr tokens (shared tokens like 'year' score 0)

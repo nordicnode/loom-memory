@@ -86,11 +86,40 @@ def cmd_stores(args):
     return emit(loom_core.list_stores(args.root), args.pretty)
 
 
+_DEMO_SAMPLE = [
+    ("Q1", "Ada Lovelace", "London", "Analytical Engines Ltd", "1815-12-10T00:00:00Z"),
+    ("Q2", "Charles Babbage", "London", "University of London", "1791-12-26T00:00:00Z"),
+    ("Q3", "Marie Curie", "Warsaw", "Sorbonne University", "1867-11-07T00:00:00Z"),
+    ("Q4", "Alan Turing", "London", "Bletchley Park", "1912-06-23T00:00:00Z"),
+    ("Q5", "Grace Hopper", "New York City", "US Navy", "1906-12-09T00:00:00Z"),
+    ("Q6", "Katherine Johnson", "White Sulphur Springs", "NASA", "1918-08-26T00:00:00Z"),
+    ("Q7", "Donald Knuth", "Milwaukee", "Stanford University", "1938-01-10T00:00:00Z"),
+    ("Q8", "Margaret Hamilton", "Paoli", "NASA", "1936-08-17T00:00:00Z"),
+]
+
+
 def cmd_demo(args):
+    import csv as _csv, tempfile as _tf
     csv_path = args.csv or os.path.join(ROOT, "data", "wikidata_people.csv")
+    source_label = csv_path
+    tmp_cleanup = None
     if not os.path.exists(csv_path):
-        raise FileNotFoundError(f"demo data not found: {csv_path} (pass --csv)")
-    loom_core.ingest_csv(csv_path, args.store, args.max_persons)
+        # pip-installed package: bundled dataset is not included; fall back
+        # to a small built-in sample so `loom demo` always works.
+        fd, tmp_cleanup = _tf.mkstemp(suffix=".csv", prefix="loom_demo_")
+        with os.fdopen(fd, "w", newline="") as f:
+            w = _csv.writer(f)
+            w.writerow(["person", "personLabel", "birthPlaceLabel", "employerLabel", "dob"])
+            for row in _DEMO_SAMPLE:
+                w.writerow(row)
+        csv_path = tmp_cleanup
+        source_label = "bundled-sample"
+    try:
+        loom_core.ingest_csv(csv_path, args.store, args.max_persons)
+    finally:
+        if tmp_cleanup:
+            try: os.unlink(tmp_cleanup)
+            except OSError: pass
     man, lat = loom_core.load_store(args.store)
     linker = load_persisted_linker(args.store, man)
     demo_qs = []
@@ -111,11 +140,19 @@ def cmd_demo(args):
             out.append({"question": q, "answered": True, "how": how,
                         "entity": linker.names[ent], "attribute": attr,
                         "value": loom_core.do_lookup(man, lat, ent, attr)})
-    return emit({"store": args.store, "demo_answers": out}, args.pretty)
+    return emit({"store": args.store, "source": source_label, "demo_answers": out}, args.pretty)
+
+
+def _repo_script(name):
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+    if not os.path.exists(p):
+        raise ValueError(f"{name} is not included in the pip package; clone the repo to run it: "
+                         "git clone https://github.com/nordicnode/loom-memory.git")
+    return p
 
 
 def cmd_bench(args):
-    bench = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bench.py")
+    bench = _repo_script("bench.py")
     cmd = [sys.executable, bench]
     if args.quick:
         cmd += ["--entities", "3000", "--queries", "400", "--out", os.path.join(ROOT, "results", "bench_quick.json")]
@@ -123,7 +160,7 @@ def cmd_bench(args):
 
 
 def cmd_test(args):
-    t = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_loom.py")
+    t = _repo_script("test_loom.py")
     return subprocess.run([sys.executable, t]).returncode
 
 

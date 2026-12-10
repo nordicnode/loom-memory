@@ -591,19 +591,20 @@ def _mutate(store, entity, attr, code, expect_present=False, source=None, confid
 
 def update_fact(store, entity, attr, value, create_entity=False, create_attribute=False, source=None, confidence=None):
     man0, _ = load_store(store)
+    _rebuilt = False
     try:
         attr = _canonical_attr(man0, attr)
     except ValueError:
         if not create_attribute:
             raise
-        add_attribute(store, attr)
+        _rebuilt = bool(add_attribute(store, attr).get("rebuilt"))
         man0, _ = load_store(store)
         attr = _canonical_attr(man0, attr)
     if create_entity:
         linker0 = load_persisted_linker(store, man0)
         ent0, how0 = linker0.exact_only(entity)
         if ent0 is None and how0 == "abstain":
-            add_entity(store, entity)
+            _rebuilt = _rebuilt or bool(add_entity(store, entity).get("rebuilt"))
     if attr == "dob":
         try: code = int(value)
         except ValueError: raise ValueError(f"dob value must be a year integer, got {value!r}")
@@ -612,6 +613,8 @@ def update_fact(store, entity, attr, value, create_entity=False, create_attribut
             return {"updated": False, "how": result["how"], "entity": entity, "attribute": attr}
         result = {"updated": True, **result}
         result["value"] = str(code)
+        if _rebuilt:
+            result["rebuilt"] = True; result["history_reset"] = True
         return result
     # vocab handling must happen under the same lock as the mutation;
     # do a first locked pass that resolves/extends vocab, then mutate.
@@ -629,6 +632,8 @@ def update_fact(store, entity, attr, value, create_entity=False, create_attribut
         return {"updated": False, "how": result["how"], "entity": entity, "attribute": attr}
     result = {"updated": True, **result}
     result["value"] = value
+    if _rebuilt:
+        result["rebuilt"] = True; result["history_reset"] = True
     return result
 
 
@@ -681,6 +686,22 @@ def _rebuild_store(store, man, lat, extra_person=None, extra_attr=None):
     return summary
 
 
+def _latest_root_id(store, man):
+    roots = man.get("roots") or []
+    if roots:
+        return int(roots[-1])
+    try:
+        return int(np.load(os.path.join(store, man.get("lattice_file", "lattice.npz")))["root"])
+    except Exception:
+        return 0
+
+
+def _append_root(man, root_id):
+    roots = man.get("roots") or [root_id]
+    roots.append(int(root_id))
+    man["roots"] = roots
+
+
 def add_entity(store, name):
     """Append a new entity without recompiling when bit capacity allows;
     rebuild (with reset temporal history) only when capacity is exceeded."""
@@ -699,6 +720,7 @@ def add_entity(store, name):
             else:
                 man["persons"] = new_names
             man["n_persons"] = len(new_names)
+            _append_root(man, _latest_root_id(store, man))
             _write_manifest(store, man)
             _invalidate_cache(store)
             return {"added": True, "entity": name, "index": len(names), "rebuilt": False}
@@ -722,6 +744,7 @@ def add_attribute(store, attr):
         if len(man["attrs"]) < (1 << int(man["attr_bits"])):
             man["attrs"].append(attr)
             man["vocab"][attr] = []
+            _append_root(man, _latest_root_id(store, man))
             _write_manifest(store, man)
             _invalidate_cache(store)
             return {"added": True, "attribute": attr, "index": len(man["attrs"]) - 1, "rebuilt": False}
