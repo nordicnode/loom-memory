@@ -51,11 +51,11 @@ r = c.call("ping")
 check("ping", r["result"] == {})
 r = c.call("tools/list")
 names = [t["name"] for t in r["result"]["tools"]]
-check("tools/list has 16 loom tools",
-      len(names) == 16 and "loom_query_text" in names and "loom_merge" in names
+check("tools/list has 17 loom tools",
+      len(names) == 17 and "loom_query_text" in names and "loom_merge" in names
       and "loom_add_entity" in names
       and {"loom_alias", "loom_aliases", "loom_explain", "loom_query_texts",
-           "loom_who"} <= set(names))
+           "loom_who", "loom_update_batch"} <= set(names))
 qt = [t for t in r["result"]["tools"] if t["name"] == "loom_query_text"][0]
 check("query_text schema requires store+question", qt["inputSchema"]["required"] == ["store_path", "question"])
 
@@ -68,6 +68,16 @@ r = c.tool("loom_update", {"store_path": store, "entity": "Lyon", "attribute": "
 check("update via mcp", r["result"]["structuredContent"].get("updated") is True)
 r = c.tool("loom_query", {"store_path": store, "entity": "Lyon", "attribute": "population"})
 check("update persisted (same server)", r["result"]["structuredContent"].get("value") == "530000")
+
+# round 10: many writes in one MCP call, same counts as the CLI
+r = c.tool("loom_update_batch", {"store_path": store, "rows": [
+    {"entity": "Lyon", "attribute": "population", "value": "540000"},
+    {"entity": "Atlantis", "attribute": "population", "value": "1"}]})
+sc = r["result"]["structuredContent"]
+check("batch update via mcp writes the known row and skips the unknown entity",
+      sc.get("ok") is True and sc.get("updated") == 1 and sc.get("skipped_rows") == 1)
+r = c.tool("loom_query", {"store_path": store, "entity": "Lyon", "attribute": "population"})
+check("batch update value is visible", r["result"]["structuredContent"].get("value") == "540000")
 r = c.tool("loom_query", {"store_path": store, "entity": "Lyon", "attribute": "population", "root": 0})
 check("temporal root 0 returns pre-update value", r["result"]["structuredContent"].get("value") == "520000")
 r = c.tool("loom_delete", {"store_path": store, "entity": "Lyon", "attribute": "population"})
@@ -84,6 +94,17 @@ r = c.tool("loom_query_text", {"store_path": store, "question": "When was New Pe
 check("query created dob fact", r["result"]["structuredContent"].get("value") == "1990")
 r = c.tool("loom_stats", {"store_path": store})
 check("stats via mcp", r["result"]["structuredContent"].get("facts") == 3)
+
+# round 10: create_entity on its own store (a grow rebuilds, so it is reported)
+create_store = os.path.join(tmp, "createstore")
+c.tool("loom_ingest_csv", {"csv_path": csv_path, "store_path": create_store})
+r = c.tool("loom_update_batch", {"store_path": create_store, "create_entity": True, "rows": [
+    {"entity": "Atlantis", "attribute": "population", "value": "7"}]})
+sc = r["result"]["structuredContent"]
+check("batch update with create_entity adds a new entity",
+      sc.get("updated") == 1 and sc.get("skipped_rows") == 0)
+r = c.tool("loom_query", {"store_path": create_store, "entity": "Atlantis", "attribute": "population"})
+check("created entity answers", r["result"]["structuredContent"].get("value") == "7")
 r = c.tool("loom_list_stores", {"root": tmp})
 check("list_stores finds store", any(s["path"] == store for s in r["result"]["structuredContent"]["stores"]))
 r = c.tool("loom_query", {"store_path": store, "entity": "Nobody", "attribute": "capital"})
