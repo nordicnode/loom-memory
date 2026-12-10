@@ -14,9 +14,11 @@ from loom import Lattice
 from linkutil import (Linker2, build_csr, find_entity,
                       load_persisted_linker, normalize, trigrams)
 # the schema helpers are re-exported here for the CLI, the MCP server and the UI
-from loom_schema import (explain_fact, facts_by_attribute as _facts_by_attribute,
+from loom_schema import (entity_facts as _entity_facts, entity_summary,
+                         explain_fact, facts_by_attribute as _facts_by_attribute,
                          list_aliases, load_aliases, query_text_batch,
-                         register_alias, suggestions as _attr_suggestions)
+                         register_alias, reverse_from_question, reverse_lookup,
+                         suggestions as _attr_suggestions)
 
 
 _LOCK_HELD = {}
@@ -818,6 +820,10 @@ def query_text(store, question, root_index=None):
     ql = question.lower()
     if any(ph in ql for ph in NEGATION_PHRASES):
         return {"answered": False, "how": "negation-unsupported", "question": question}
+    # a "who has Y = Z" question answers with entities, not with one value
+    rev = reverse_from_question(store, question, root_index)
+    if rev is not None:
+        return rev
     entry = _cached_entry(store)
     man, lat, linker = entry["man"], entry["lat"], entry["linker"]
     aliases = entry["aliases"]
@@ -835,10 +841,7 @@ def query_text(store, question, root_index=None):
     if ai < 0 or ai >= len(man["attrs"]):
         # entity-summary fallback: "Tell me about X" / "Who is X?"
         if re.search(r"(tell me about|who is|describe|what is .+ about)", ql):
-            facts = {}
-            for a in man["attrs"]:
-                v0 = do_lookup(man, lat, ent, a, root_id=_resolve_root(man, lat, root_index))
-                if v0 is not None: facts[a] = v0
+            facts, _ = _entity_facts(entry, ent, root_index)
             if facts:
                 out = {"answered": True, "how": "summary", "link_how": how, "entity": linker.names[ent],
                        "facts": facts, "question": question}
