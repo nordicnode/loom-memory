@@ -43,7 +43,15 @@ Bring your own facts — a CSV of triples, or simple prose:
 ./loom delete --store ./mystore --entity "Lyon" --attr population     # tombstone; --root N on query reads old versions
 ./loom add-entity --store ./mystore --name "New Person"               # schema grows incrementally (rebuild only at capacity)
 ./loom add-attribute --store ./mystore --attribute dob
+./loom merge --store ./mystore --csv more_facts.csv          # bulk-merge facts into an existing store
+./loom stats --store ./mystore                               # persons, facts, attributes, depth, bytes/fact, roots
+./loom stores --root ./                                      # list the stores under a directory
+./loom bench --quick                                         # smoke benchmark -> results/bench_quick.json
+./loom test                                                  # run the correctness suite
 ```
+
+`--pretty` indents the JSON. You can put it before or after the command:
+`./loom --pretty stats --store S` and `./loom stats --store S --pretty` both work.
 
 Dependencies: Python 3.10+ with numpy. The C engine and GPU kernels are optional extras (see below).
 
