@@ -40,6 +40,8 @@ query:   question ─▶ link entity + attribute ─▶ walk lattice (≤6 gathe
 | ambiguous list | facts that hold more than one value |
 | provenance log | one event per write: ingest, update, delete, merge, coref |
 | `aliases.json` | the attribute alias map |
+| `names.idx` | entity names as binary CSR, in a store above 20k names |
+| `values.idx` | the value vocabulary as binary CSR, in the same stores |
 
 ## Numbers
 
@@ -66,11 +68,11 @@ A plain hash map is still faster for single CPU point lookups; LOOM wins on size
 on batching and on versioning. GPU timings exclude data transfer and the LLM.
 The embedding baseline in these tests is a weak hashed-token encoder, not a
 production model. LOOM complements semantic and vector search: it replaces the
-exact-fact layer, not fuzzy document discovery. A CLI call costs about 0.2 s of
-process start whatever the lookup speed, because nanoseconds are the in-process
-walk and not a shell. Sparse stores are exact: a missing fact returns a
-`missing-fact` abstention, never a neighbour's value. A fact that holds several
-values abstains with `how="ambiguous"` and `multi_valued: true`.
+exact-fact layer, not fuzzy document discovery. A CLI call costs about 0.1 s of
+process start on a large store whatever the lookup speed, because nanoseconds
+are the in-process walk and not a shell. Sparse stores are exact: a missing fact
+returns a `missing-fact` abstention, never a neighbour's value. A fact that
+holds several values abstains with `how="ambiguous"` and `multi_valued: true`.
 Prose `"X is in Y"` is stored as `country` only when Y is a known country name;
 any other object goes to `located_in`. Small or very sparse stores carry a
 higher per-fact overhead (about 18 to 20 bytes/fact on toy stores against 3.3 at
@@ -117,6 +119,53 @@ The cost is one rebuild of the kept state plus one update per kept root, so
 compaction is cheap when each root holds few writes. A store whose kept state
 holds no facts cannot be rebuilt: the command refuses with a clean error and
 leaves the store as it was.
+
+`--dry-run` runs the same rebuild in a scratch copy beside the store, measures
+it, deletes the copy and reports `bytes_before`, `bytes_after`, `roots_before`,
+`roots_after` and `dropped_roots`. Nothing in the store changes, not even a
+mtime that `stats` would report: the answer is a real rebuild, not an estimate.
+
+## A cold query at 200k names
+
+A cold `loom query` is a process start, an index load and one lattice walk. At
+200k facts the old path spent about 0.21 s of its 0.22 s inside `import numpy`
+and the 1.9 MB JSON manifest, and the store was 184.69 total bytes per fact,
+because a token and trigram index over 200k names cost 22 MB.
+
+An entity name now lives in `names.idx`: the UTF-8 bytes with u32 offsets, plus
+an ordered id array, so a lookup is a binary search that normalises the 18 names
+it probes (4 bytes per name over the raw bytes). The value vocabulary lives in
+`values.idx`, one section per attribute, and both files are written in a fixed
+order, so the same store gives the same bytes. Above 20,000 names the token and
+trigram tables are not built: an exact name still links, and a name that is not
+an exact match abstains instead of guessing.
+
+| | Before | After |
+|---|---|---|
+| store at 200k facts | 36,938,195 B | 14,517,764 B |
+| total bytes per fact | 184.69 | 72.59 |
+| cold query, median of 5 | 0.65 s here (0.22 s on the round-13 machine) | 0.090 s |
+
+The plain query path reads `names.idx`, `values.idx` and the compiled lattice
+without importing numpy, which is most of the saving. Anything it is not sure of
+(an older root, a missing or shared name, an attribute alias the store does not
+know) falls back to the full path, so a fast answer cannot differ from the slow
+one. A store written before this change builds both files on its first open,
+and `stats` reports it once in `name_index.rebuilt_on_open`.
+
+## Document corpus
+
+`benchmark/docs_corpus.jsonl` holds 229 labelled document lines over nine
+documents: headings, bullets, table rows, code fences, URL lines, dates, hedges,
+questions, negations, pronoun subjects, and long paragraphs with two or three
+facts. 133 lines state a fact; 190 facts in all.
+
+`./loom bench-docs --json` prepares each line as `ingest-text` does (markdown
+blocks skipped, bullet markers stripped) and compares what the extractor stored
+with the label: recall 1.00, precision 1.00, 0 false facts, coverage 0.58, in
+0.012 s. The corpus was checked against the extractor while it was written, so
+it is a regression guard as much as a measurement: a change that loses a fact
+lowers recall, and a change that invents one shows up as a false fact.
 
 ## Engine choices
 
