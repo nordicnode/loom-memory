@@ -13,6 +13,7 @@ Tools (all paths are filesystem paths on the machine running this server):
   loom_query_text    natural-question lookup (linker + lattice)
   loom_query_texts   answer a list of natural questions in one call
   loom_update        persistent single-fact update (path-copying)
+  loom_update_batch  many updates in one call (rows or a CSV), same counts as the CLI
   loom_alias         register attribute aliases (one relation, one name)
   loom_aliases       list the attribute aliases of a store
   loom_explain       history of one fact (ingest/update/delete, oldest first)
@@ -30,6 +31,7 @@ Client config example (Claude Desktop / generic MCP client):
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import loom_core
+import loom_schema
 
 SERVER_NAME = "loom"
 SERVER_VERSION = "1.0.0"
@@ -64,6 +66,37 @@ def _str(extra=None):
     d = {"type": "string"}
     if extra: d.update(extra)
     return d
+
+
+def _update_batch_tool(store, a):
+    """Many updates in one call: inline `rows` are written to a temp CSV and
+    handed to the same batch path the CLI uses, so the counts are identical."""
+    rows = a.get("rows") or []
+    path = a.get("csv_path")
+    tmp = None
+    if rows:
+        import csv as _csv, tempfile
+        fd, tmp = tempfile.mkstemp(suffix=".csv", prefix="loom_batch_")
+        with os.fdopen(fd, "w", newline="", encoding="utf-8") as f:
+            w = _csv.writer(f)
+            w.writerow(["entity", "attribute", "value"])
+            for r in rows:
+                w.writerow([r.get("entity", ""), r.get("attribute", ""), r.get("value", "")])
+        path = tmp
+    elif path:
+        check_path(path, "csv_path")
+    if not path:
+        raise ValueError("give rows: [{entity, attribute, value}], or csv_path")
+    try:
+        return loom_schema.update_batch(store, path, source=a.get("source"),
+                                        create_entity=bool(a.get("create_entity")),
+                                        create_attribute=bool(a.get("create_attribute")))
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 TOOLS = {
@@ -139,6 +172,24 @@ TOOLS = {
             check_path(a["store_path"], "store_path"), a["entity"], a["attribute"], a["value"],
             create_entity=bool(a.get("create_entity")), create_attribute=bool(a.get("create_attribute")),
             source=a.get("source"), confidence=a.get("confidence")),
+    ),
+    "loom_update_batch": (
+        "Apply many single-fact updates in one call: one store load, one new root, "
+        "one write event per row. Give `rows` (a list of {entity, attribute, "
+        "value}) or a `csv_path`. A malformed row, an unknown entity or an "
+        "unknown attribute is skipped and counted unless create_entity / "
+        "create_attribute is true. Returns {ok, updated, skipped_rows, "
+        "root_index} — the same counts as `loom update-batch`.",
+        _schema({"store_path": _str(),
+                 "rows": {"type": "array", "description": "facts to write, in order",
+                          "items": _schema({"entity": _str(), "attribute": _str(), "value": _str()},
+                                           ["entity", "attribute", "value"])},
+                 "csv_path": _str({"description": "entity,attribute,value CSV, instead of rows"}),
+                 "create_entity": {"type": "boolean", "description": "add an unknown entity first"},
+                 "create_attribute": {"type": "boolean", "description": "add an unknown attribute first"},
+                 "source": _str({"description": "provenance source label recorded per fact"})},
+                ["store_path"]),
+        lambda a: _update_batch_tool(check_path(a["store_path"], "store_path"), a),
     ),
     "loom_add_entity": (
         "Append a new entity to a store without recompiling (rebuilds only "
