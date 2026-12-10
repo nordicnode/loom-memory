@@ -39,6 +39,8 @@ Bring your own facts — a CSV of triples, or simple prose:
 ./loom ingest --csv myfacts.csv --store ./mystore            # entity,attribute,value (header optional)
 ./loom ingest-text --text notes.txt --store ./docstore       # "X was born in Y." style lines
 ./loom query --store ./mystore --entity "Ada Lovelace" --attr employer
+./loom query --store ./mystore --entity "Ada Lovelace"                 # every fact stored for her
+./loom query --store ./mystore --attr employer --value Google          # reverse: who works at Google
 ./loom update --store ./mystore --entity "Lyon" --attr population --value 535000
 ./loom delete --store ./mystore --entity "Lyon" --attr population     # tombstone; --root N on query reads old versions
 ./loom add-entity --store ./mystore --name "New Person"               # schema grows incrementally (rebuild only at capacity)
@@ -112,6 +114,50 @@ An unknown attribute answers with an abstention plus help: `available` (every
 attribute the store has) and `suggestions` (close names), so a caller can correct
 its own question.
 
+## Reverse lookup: who has this value
+
+`--attr A --value V` answers the other way round: every entity that holds V for A.
+
+```bash
+./loom query --store ./mystore --attr employer --value Google
+# {"answered": true, "how": "reverse", "attribute": "employer", "value": "Google",
+#  "entities": ["Ada Lovelace", "Marie Curie"], "count": 2}
+```
+
+Entity names come back sorted. The value match ignores case and padding (the same
+rule as entity and attribute names), a registered alias works as the attribute
+name, and a value that no entity holds abstains with `answered: false` and
+`how: "missing-value"` — never a guess. `--entity` and `--value` together, or
+neither, is a clean error.
+
+The check is one batched walk over the attribute column, so its cost follows the
+number of entities, not a search through every value:
+
+| Store | Reverse lookup, in process |
+|---|---|
+| 10 entities | 0.0001 s |
+| 5,000 entities | 0.05 s |
+
+`query-text` reads the same question in prose. Each of these returns the
+`entities` list with `how: "reverse"`:
+
+| Question | Attribute |
+|---|---|
+| `Who works at Google?` / `Who is employed by Google?` | `employer` |
+| `Who is the CEO of Google?` | `employer` |
+| `Which cities are in France?` | `country`, else `located_in` |
+| `Who founded Microsoft?` | `founded` |
+| `Who has employer = Google?` | `employer` |
+
+`loom query --entity X` with no `--attr` returns every fact stored for X — the
+same summary that "Tell me about X" gives:
+
+```bash
+./loom query --store ./mystore --entity "Ada Lovelace"
+# {"answered": true, "how": "summary", "entity": "Ada Lovelace",
+#  "facts": {"employer": "Analytical Engines Ltd", "dob": "1815"}}
+```
+
 ## History of one fact
 
 ```bash
@@ -157,14 +203,17 @@ without contradiction: the lattice is small, the fixed overhead around it is not
 The single-page UI (no dependencies, stdlib server) is deliberately minimal:
 one library path, one question box, one “add facts” box (paste prose or CSV,
 or upload a file — prose extraction is pattern-based and reports the lines
-it could not read, with their text). Answers show the exact value or an honest abstention. Fact
+it could not read, with their text). The question box also answers reverse
+questions ("Who works at Google?" returns the entity list), and `/api/query`
+takes `value` for a reverse lookup and an entity alone for a summary. Answers
+show the exact value or an honest abstention. Fact
 management (update/delete/temporal roots) lives in the CLI and MCP tools.
 Paths are confined to `LOOM_UI_ROOT` (default: repo + system temp dir);
 it binds localhost only.
 
 ## Use it from your LLM client (MCP)
 
-LOOM ships a dependency-free [MCP](https://modelcontextprotocol.io) server over stdio, so any MCP-capable client (Claude Desktop, OpenCode, …) gets typed tools: `loom_ingest_csv`, `loom_ingest_text`, `loom_query`, `loom_query_text`, `loom_query_texts`, `loom_update`, `loom_alias`, `loom_aliases`, `loom_explain`, `loom_stats`, `loom_list_stores`.
+LOOM ships a dependency-free [MCP](https://modelcontextprotocol.io) server over stdio, so any MCP-capable client (Claude Desktop, OpenCode, …) gets typed tools: `loom_ingest_csv`, `loom_ingest_text`, `loom_query` (entity + attribute, entity alone, or attribute + value), `loom_who` (reverse lookup: every entity holding a value), `loom_query_text`, `loom_query_texts`, `loom_update`, `loom_alias`, `loom_aliases`, `loom_explain`, `loom_stats`, `loom_list_stores`.
 
 ```bash
 ./loom mcp    # stdio server; stdout is protocol-only, logs go to stderr

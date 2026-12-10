@@ -8,8 +8,8 @@ Pages/API:
   GET  /                    the single-page UI
   GET  /api/stores?root=DIR list stores under a root
   GET  /api/stats?store=DIR store summary (+attrs for the lookup form)
-  POST /api/query-text      {store, question}
-  POST /api/query           {store, entity, attribute}
+  POST /api/query-text      {store, question}      (also answers "who works at X")
+  POST /api/query           {store, entity, attribute} or {store, entity} or {store, attribute, value}
   POST /api/update          {store, entity, attribute, value}
   POST /api/delete          {store, entity, attribute}
   POST /api/ingest-text     {store, text}          (prose paste/upload)
@@ -148,7 +148,12 @@ async function ask(qOverride) {
   box.innerHTML = '<div class="answer-meta">Asking…</div>';
   try {
     const r = await api("/api/query-text", {store, question: q});
-    if (r.answered) {
+    if (r.answered && Array.isArray(r.entities)) {
+      // reverse answer: "Who works at Google?" returns entities, not one value
+      box.innerHTML = `<div class="big-value">${esc(r.entities.join(", ") || r.value)}${badge(r.how, true)}</div>
+        <div class="answer-meta">${esc(r.attribute)} = ${esc(r.value)}</div>
+        <details><summary>details</summary><pre>${esc(JSON.stringify(r, null, 2))}</pre></details>`;
+    } else if (r.answered) {
       box.innerHTML = `<div class="big-value">${esc(r.value)}${badge(r.how, true)}</div>
         <div class="answer-meta">${esc(r.entity)} · ${esc(r.attribute)}${r.warning ? " · " + esc(r.warning) : ""}</div>
         <details><summary>details</summary><pre>${esc(JSON.stringify(r, null, 2))}</pre></details>`;
@@ -246,7 +251,19 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/query-text":
                 self._json(200, loom_core.query_text(store, body.get("question", ""), root_index=body.get("root")))
             elif parsed.path == "/api/query":
-                self._json(200, loom_core.query_entity(store, body.get("entity", ""), body.get("attribute", ""), root_index=body.get("root")))
+                # three shapes: entity+attribute, entity alone (summary),
+                # attribute+value (reverse: every entity holding the value)
+                entity = body.get("entity") or ""
+                attr = body.get("attribute") or ""
+                value = body.get("value")
+                if value not in (None, ""):
+                    self._json(200, loom_core.reverse_lookup(store, attr, value,
+                                                            root_index=body.get("root")))
+                elif entity and not attr:
+                    self._json(200, loom_core.entity_summary(store, entity,
+                                                             root_index=body.get("root")))
+                else:
+                    self._json(200, loom_core.query_entity(store, entity, attr, root_index=body.get("root")))
             elif parsed.path == "/api/update":
                 self._json(200, loom_core.update_fact(store, body.get("entity", ""), body.get("attribute", ""), body.get("value", "")))
             elif parsed.path == "/api/delete":
