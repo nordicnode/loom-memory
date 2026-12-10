@@ -128,10 +128,11 @@ rc, out = run("ingest", "--csv", hyg_csv, "--store", hyg_store)
 check("hygiene ingest ok + skipped counted", rc == 0 and out.get("skipped_rows", 0) >= 1)
 rc, out = run("query", "--store", hyg_store, "--entity", "Bob Ancient", "--attr", "dob")
 check("negative dob round-trips", out.get("value") == "-44")
-rc, out = run("query", "--store", hyg_store, "--entity", "Casey", "--attr", "Employer")
-v1 = out.get("value")
+rc, upper = run("query", "--store", hyg_store, "--entity", "Casey", "--attr", "Employer")
 rc, out = run("query", "--store", hyg_store, "--entity", "Casey", "--attr", "employer")
-check("attr casing merged (same answer, multi_valued flagged)", out.get("value") == v1 and out.get("multi_valued") is True)
+check("attr casing merged into one multi-valued fact (both spellings abstain)",
+      upper.get("how") == "ambiguous" and out.get("how") == "ambiguous"
+      and out.get("multi_valued") is True and out.get("answered") is False)
 rc, out = run("query", "--store", hyg_store, "--entity", "Padded Name", "--attr", "employer")
 check("padded name stored clean", out.get("value") == "PaddedCo" and out.get("entity") == "Padded Name")
 bad_csv = os.path.join(tmp, "bad.csv")
@@ -228,5 +229,59 @@ with open(empty_csv2, "w") as f:
     f.write("entity,attribute,value\nLyon,population,1\nParis,capital,\n")
 rc, out = run("ingest", "--csv", empty_csv2, "--store", os.path.join(tmp, "emptystore2"))
 check("R5 empty value row counted", out.get("skipped_rows") == 1 and out.get("facts") == 1, out)
+
+# R6 (round 2): "X is in Y" must not claim Y is a country. A known country
+# keeps country; anything else is stored under the neutral located_in.
+isin_doc = os.path.join(tmp, "isin.txt")
+with open(isin_doc, "w") as f:
+    f.write("The tower is in Paris.\nBletchley Park is in England.\n")
+isin_store = os.path.join(tmp, "isinstore")
+rc, out = run("ingest-text", "--text", isin_doc, "--store", isin_store)
+check("R6 'is in' lines ingest", rc == 0 and out.get("extract", {}).get("matched") == 2, out)
+rc, out = run("query", "--store", isin_store, "--entity", "The tower", "--attr", "country")
+check("R6 'The tower is in Paris' never answers country", out.get("answered") is not True, out)
+rc, out = run("query", "--store", isin_store, "--entity", "The tower", "--attr", "located_in")
+check("R6 non-country object stored as located_in", out.get("value") == "Paris", out)
+rc, out = run("query", "--store", isin_store, "--entity", "Bletchley Park", "--attr", "country")
+check("R6 country object still stored as country", out.get("value") == "England", out)
+
+# R7 (round 2): several values for one fact must never come back as "exact".
+mv_csv = os.path.join(tmp, "mv.csv")
+with open(mv_csv, "w", newline="") as f:
+    w = csv.writer(f); w.writerows([["entity", "attribute", "value"],
+                                    ["Ada Lovelace", "occupation", "mathematician"],
+                                    ["Ada Lovelace", "occupation", "writer"]])
+mv_store = os.path.join(tmp, "mvstore")
+run("ingest", "--csv", mv_csv, "--store", mv_store)
+rc, out = run("query", "--store", mv_store, "--entity", "Ada Lovelace", "--attr", "occupation")
+check("R7 multi-valued fact abstains as ambiguous",
+      rc == 0 and out.get("answered") is False and out.get("how") == "ambiguous", out)
+check("R7 multi-valued keeps flag + warning and shows no value",
+      out.get("multi_valued") is True and bool(out.get("warning")) and "value" not in out, out)
+rc, out = run("query-text", "--store", mv_store, "--question", "What is the occupation of Ada Lovelace?")
+check("R7 query-text abstains on a multi-valued fact too",
+      out.get("answered") is not True and out.get("how") == "ambiguous", out)
+dup_csv = os.path.join(tmp, "dup.csv")
+with open(dup_csv, "w", newline="") as f:
+    w = csv.writer(f); w.writerows([["entity", "attribute", "value"],
+                                    ["Lyon", "population", "522250"],
+                                    ["Lyon", "population", "522250"]])
+dup_store = os.path.join(tmp, "dupstore")
+run("ingest", "--csv", dup_csv, "--store", dup_store)
+rc, out = run("query", "--store", dup_store, "--entity", "Lyon", "--attr", "population")
+check("R7 duplicate identical rows stay exact", out.get("how") == "exact" and out.get("value") == "522250", out)
+
+# R8 (round 2): the README says "a CSV of triples", so a plain three-column
+# file with no header must work.
+nohdr = os.path.join(tmp, "nohdr.csv")
+with open(nohdr, "w") as f:
+    f.write("Lyon,population,522250\nParis,population,2100000\n")
+nohdr_store = os.path.join(tmp, "nohdrstore")
+rc, out = run("ingest", "--csv", nohdr, "--store", nohdr_store)
+check("R8 headerless triples CSV accepted", rc == 0 and out.get("ok") is True and out.get("facts") == 2, out)
+rc, out = run("query", "--store", nohdr_store, "--entity", "Paris", "--attr", "population")
+check("R8 headerless values stored", out.get("value") == "2100000", out)
+rc, out = run("merge", "--store", nohdr_store, "--csv", nohdr)
+check("R8 headerless merge works", rc == 0 and out.get("merged") is True and out.get("facts") == 2, out)
 
 print("ALL CLI TESTS PASSED")
