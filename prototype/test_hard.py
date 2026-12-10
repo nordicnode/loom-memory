@@ -1,5 +1,6 @@
 """Round-11 tests: harder real sentences (subject lists, appositives, since
 clauses, two relations in one sentence) and opt-in pronoun resolution.
+Round 13 adds comma-less lists and store compaction.
 Run: python3 prototype/test_hard.py
 """
 import csv, json, os, subprocess, sys, tempfile
@@ -177,5 +178,80 @@ check("H8 a comma list still expands",
       [val(and_store, c, "located_in") for c in ("Lyon", "Nice", "Marseille")]
       == ["France", "France", "France"],
       [val(and_store, c, "located_in") for c in ("Lyon", "Nice", "Marseille")])
+
+# H9: "and" in a subject: a plural verb means a list, a singular verb a name.
+list_store = os.path.join(tmp, "lists13")
+rc, out = run("ingest-text", "--text", doc("lists13.txt",
+    "Lyon and Nice are in France.\n"
+    "Paris and Lyon were founded in 1800.\n"
+    "Barnes and Noble was founded in 1893.\n"
+    "Procter and Gamble is headquartered in Cincinnati.\n"),
+    "--store", list_store)
+check("H9 'Lyon and Nice are in France' expands to two places",
+      val(list_store, "Lyon", "located_in") == "France"
+      and val(list_store, "Nice", "located_in") == "France", out)
+check("H9 both places answer country=France",
+      val(list_store, "Lyon", "country") == "France"
+      and val(list_store, "Nice", "country") == "France")
+check("H9 'Paris and Lyon were founded in 1800' gives both",
+      val(list_store, "Paris", "founded") == "1800"
+      and val(list_store, "Lyon", "founded") == "1800")
+check("H9 'Barnes and Noble was founded in 1893' stays one name",
+      val(list_store, "Barnes and Noble", "founded") == "1893")
+check("H9 'Procter and Gamble is headquartered in Cincinnati' stays one name",
+      val(list_store, "Procter and Gamble", "headquarters") == "Cincinnati")
+check("H9 no list entity is stored",
+      val(list_store, "Lyon and Nice", "located_in") is None
+      and val(list_store, "Paris and Lyon", "founded") is None)
+
+# H10: compaction keeps the newest versions and drops the rest.
+comp_store = os.path.join(tmp, "comp13")
+run("ingest", "--csv", doc("comp.csv", "entity,attribute,value\nLyon,population,1\nParis,population,2\n"),
+    "--store", comp_store)
+for i in range(12):
+    run("update", "--store", comp_store, "--entity", "Lyon", "--attr", "population",
+        "--value", str(500 + i))
+before = run("stats", "--store", comp_store)[1]
+check("H10 the store grew one root per update", before.get("roots") == 13, before.get("roots"))
+rc, out = run("compact", "--store", comp_store)
+check("H10 compact reports ok and its sizes",
+      rc == 0 and out.get("ok") is True and isinstance(out.get("bytes_before"), int)
+      and isinstance(out.get("bytes_after"), int), out)
+check("H10 compact drops the old roots",
+      out.get("roots_before") == 13 and out.get("roots_after") == 1
+      and out.get("dropped_roots") == 12, out)
+check("H10 compaction shrinks the store on disk",
+      out.get("bytes_after") < out.get("bytes_before"), out)
+check("H10 the newest value survives", val(comp_store, "Lyon", "population") == "511")
+check("H10 the other fact survives", val(comp_store, "Paris", "population") == "2")
+again = run("compact", "--store", comp_store)[1]
+check("H10 a second compaction is a no-op",
+      again.get("dropped_roots") == 0 and again.get("bytes_before") == again.get("bytes_after")
+      and again.get("roots_after") == 1, again)
+keep_store = os.path.join(tmp, "compkeep")
+run("ingest", "--csv", doc("compk.csv", "entity,attribute,value\nLyon,population,1\n"),
+    "--store", keep_store)
+for i in range(8):
+    run("update", "--store", keep_store, "--entity", "Lyon", "--attr", "population",
+        "--value", str(700 + i))
+rc, out = run("compact", "--store", keep_store, "--keep-roots", "3")
+check("H10 --keep-roots 3 keeps three versions",
+      out.get("roots_after") == 3, out)
+check("H10 the newest kept version answers", val(keep_store, "Lyon", "population") == "707")
+old = run("query", "--store", keep_store, "--entity", "Lyon", "--attr", "population",
+          "--root", "0")[1]
+check("H10 the oldest kept version still answers", old.get("value") is not None, old)
+tomb_store = os.path.join(tmp, "comptomb")
+run("ingest", "--csv", doc("compt.csv", "entity,attribute,value\nLyon,population,1\nParis,population,2\n"),
+    "--store", tomb_store)
+run("delete", "--store", tomb_store, "--entity", "Lyon", "--attr", "population")
+run("compact", "--store", tomb_store)
+check("H10 a tombstone stays dead after compaction",
+      val(tomb_store, "Lyon", "population") is None
+      and val(tomb_store, "Paris", "population") == "2")
+rc, out = run("compact", "--store", tomb_store, "--keep-roots", "0")
+check("H10 --keep-roots 0 refuses cleanly", rc != 0 and "keep-roots" in str(out), out)
+check("H10 a refused compaction leaves the store answerable",
+      val(tomb_store, "Paris", "population") == "2")
 
 print("\nALL HARD-SENTENCE TESTS PASSED")
