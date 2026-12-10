@@ -64,7 +64,7 @@ check("P1 a file of negative claims stores no fact", rc == 0 and out.get("facts"
 check("P1 every negative line is counted as a negation",
       ex.get("negations") == 6 and ex.get("unmatched") == 6, ex)
 check("P1 negative lines are listed with their reason",
-      [u.get("reason") for u in ex.get("unmatched_lines", [])] == ["negation"] * 6, ex)
+      [u.get("reason") for u in ex.get("unmatched_lines", [])] == ["negated"] * 6, ex)
 for ent, attr in [("Ada Lovelace", "employer"), ("Alan Turing", "employer"),
                   ("Marie Curie", "birthplace"), ("Paris", "capital_of"),
                   ("Lyon", "population")]:

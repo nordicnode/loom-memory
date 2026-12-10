@@ -44,6 +44,10 @@ Bring your own facts — a CSV of triples, or simple prose:
 ./loom add-entity --store ./mystore --name "New Person"               # schema grows incrementally (rebuild only at capacity)
 ./loom add-attribute --store ./mystore --attribute dob
 ./loom merge --store ./mystore --csv more_facts.csv          # bulk-merge facts into an existing store
+./loom alias --store ./mystore --attribute employer --alias works_at --alias company   # one relation, one name
+./loom aliases --store ./mystore                             # list the alias map
+./loom explain --store ./mystore --entity "Ada Lovelace" --attr employer   # history of one fact
+./loom query-text --store ./mystore --questions questions.txt    # many questions, one store load
 ./loom stats --store ./mystore                               # persons, facts, attributes, depth, bytes/fact, roots
 ./loom stores --root ./                                      # list the stores under a directory
 ./loom bench --quick                                         # smoke benchmark -> results/bench_quick.json
@@ -73,12 +77,76 @@ Prose ingest writes one attribute name for each relation. Keep new patterns in t
 | `X has a population of N` / `The population of X is N` | `population` (X) | N |
 | `X was designed by Y` | `designer` (X) | Y |
 | `X was written by Y` | `author` (X) | Y |
+| `X is the CEO of Y` (also CTO/CFO/founder/president/director/head) | `employer` (X) | Y — the person is the entity, the organisation is the value, the role word is not stored |
 | `X is a Y` / `X is an Y` | `occupation` (X) | Y |
 | `X was founded in 1998` | `founded` (X) | year |
 | `X is headquartered in Y` | `headquarters` (X) | Y |
 
 A location sentence never claims `country` unless the value is a known country name.
 `X is in Paris` is `located_in`; `X is in England` is `country`.
+
+Every line that produces no fact is reported in `extract.unmatched_lines` with a
+`reason`: `no-pattern` (no template matched, so use CSV triples), `question`, `negated`
+or `bad-triple`. A question and a negative claim are never stored.
+
+## Attribute aliases
+
+Writers use different names for one relation (`employer`, `works_at`, `company`).
+Register the synonyms once, and every ingest, update and query lands on the same
+canonical attribute:
+
+```bash
+./loom alias --store ./mystore --attribute employer --alias works_at --alias company
+./loom aliases --store ./mystore
+# {"aliases": {"company": "employer", "works_at": "employer"},
+#  "by_attribute": {"employer": ["company", "works_at"]}}
+```
+
+The map is kept in `aliases.json` beside the lattice, so it survives every ingest
+and every new process. A clash — an alias that already belongs to another
+attribute, or that is a stored attribute name — is an error, never a silent
+overwrite. `loom query` and `loom query-text` accept either the canonical name or
+an alias, and `loom stats` lists the canonical name only.
+
+An unknown attribute answers with an abstention plus help: `available` (every
+attribute the store has) and `suggestions` (close names), so a caller can correct
+its own question.
+
+## History of one fact
+
+```bash
+./loom explain --store ./mystore --entity "Paris" --attr population
+# {"ok": true, "entity": "Paris", "attribute": "population",
+#  "history": [{"op": "ingest", "value": "2100000", "root_index": 0, "ts": "..."},
+#              {"op": "update", "value": "2200000", "root_index": 1, "ts": "..."}],
+#  "current_value": "2200000"}
+```
+
+One entry per write, oldest first. An unknown fact gives `history: []` and exit 0.
+
+## Many questions at once
+
+```bash
+./loom query-text --store ./mystore --questions questions.txt   # one question per line
+# {"ok": true, "count": 3, "results": [{"question": "...", "answered": true, ...}, ...]}
+```
+
+Answers come back in the same order, each with its question. The store is loaded
+once, so 100 questions cost far less than 100 CLI calls.
+
+## Reading `loom stats`
+
+Two sizes are reported and they differ by about 50x on a real store:
+
+- `bytes_per_fact` is the **lattice alone** — the compiled decision DAG. This is
+the number behind the headline 3.3 B/fact at 10M facts.
+- `total_bytes_per_fact` is **every file in the store** — lattice, entity names,
+the name linker, the ambiguous-fact list and the provenance log, divided by the
+fact count. Names and the linker dominate at small scale.
+
+So a toy store can show `bytes_per_fact` of 6 and `total_bytes_per_fact` of 300
+without contradiction: the lattice is small, the fixed overhead around it is not.
+`by_attribute` gives the fact count per attribute.
 
 ## Web UI
 
@@ -96,7 +164,7 @@ it binds localhost only.
 
 ## Use it from your LLM client (MCP)
 
-LOOM ships a dependency-free [MCP](https://modelcontextprotocol.io) server over stdio, so any MCP-capable client (Claude Desktop, OpenCode, …) gets typed tools: `loom_ingest_csv`, `loom_ingest_text`, `loom_query`, `loom_query_text`, `loom_update`, `loom_stats`, `loom_list_stores`.
+LOOM ships a dependency-free [MCP](https://modelcontextprotocol.io) server over stdio, so any MCP-capable client (Claude Desktop, OpenCode, …) gets typed tools: `loom_ingest_csv`, `loom_ingest_text`, `loom_query`, `loom_query_text`, `loom_query_texts`, `loom_update`, `loom_alias`, `loom_aliases`, `loom_explain`, `loom_stats`, `loom_list_stores`.
 
 ```bash
 ./loom mcp    # stdio server; stdout is protocol-only, logs go to stderr
