@@ -15,6 +15,7 @@ test:
 	python3 prototype/test_loom.py
 	python3 prototype/test_cli.py
 	python3 prototype/test_precision.py
+	python3 prototype/test_schema.py
 	python3 prototype/test_mcp.py
 	python3 prototype/fuzz_test.py
 	python3 prototype/test_oracle.py
