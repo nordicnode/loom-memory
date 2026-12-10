@@ -373,4 +373,22 @@ rc, out = run("query", "--store", loc_store, "--entity", "Louvre", "--attr", "lo
 check("R12 no stray 'location' attribute is created",
       out.get("answered") is False and out.get("how") == "unknown-attribute", out)
 
+# R13 (round 4): --pretty is advertised as a global flag, so it must work
+# before the command as well as after it.
+def run_raw(*args):
+    r = subprocess.run(CLI + list(args), capture_output=True, text=True, timeout=300)
+    return r.returncode, r.stdout
+rc, out = run_raw("--pretty", "stats", "--store", store)
+check("R13 --pretty before the command indents JSON", rc == 0 and "\n  " in out, out[:120])
+rc, out = run_raw("stats", "--store", store, "--pretty")
+check("R13 --pretty after the command indents JSON", rc == 0 and "\n  " in out, out[:120])
+rc, out = run_raw("stats", "--store", store)
+check("R13 default output stays compact", rc == 0 and "\n" not in out.strip(), out[:120])
+
+# R14 (round 4): the README lists every command the CLI offers.
+readme = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
+missing = [c for c in ("merge", "stats", "stores", "bench", "test")
+           if ("./loom " + c) not in readme]
+check("R14 README documents merge/stats/stores/bench/test", not missing, missing)
+
 print("ALL CLI TESTS PASSED")
