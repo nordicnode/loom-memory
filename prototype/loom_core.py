@@ -458,6 +458,12 @@ def _build_store(people, attrs, store, max_persons=None, source_csv=None, skippe
             "skipped_rows": skipped_rows}
 
 
+# Round 3: one relation has one attribute name. A date written after "born on"
+# or "died on" is stored as written; the dob attribute stays a year code (see
+# _match_sentence), so the full date also goes to `birthdate`.
+_DATE_VALUE = (r"(?:\d{1,2}\s+[A-Za-z]+\s+\d{3,4}|[A-Za-z]+\s+\d{3,4}"
+               r"|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}/\d{3,4}" + ")")
+
 TEXT_PATTERNS = [
     # --- companies / organisations / places ---
     (r"(?P<e>.+?) (?:was |is )?founded in (?P<v>\d{4})$", "founded"),
@@ -466,20 +472,25 @@ TEXT_PATTERNS = [
     (r"(?P<e>.+?) has a population of (?P<v>[\d,]+)$", "population"),
     (r"(?:The )?population of (?P<e>.+?) is (?P<v>[\d,]+)$", "population"),
     (r"The capital of (?P<e>.+?) is (?P<v>[A-Z][^.]+)$", "capital"),
+    # "Paris is the capital of France" -> Paris.capital_of = France
+    (r"(?P<e>.+?) (?:is|was) the capital of (?P<v>[^.]+)$", "capital_of"),
     (r"(?P<e>.+?), (?:the )?CEO of (?P<v>[^.,]+)$", "employer"),
     # --- people ---
+    (r"(?P<e>.+?) (?:was |is )?born on (?P<v>" + _DATE_VALUE + r")$", "dob_on"),
+    (r"(?P<e>.+?) (?:died|dies|passed away) on (?P<v>" + _DATE_VALUE + r")$", "dod_on"),
     (r"(?P<e>.+?) (?:was |is )?born in (?P<v>[^.]+)$", "birthplace"),
     (r"(?P<e>.+?) (?:died|dies|passed away) in (?P<v>[^.]+)$", "deathplace"),
     (r"(?P<e>.+?) (?:worked|works|work|working) (?:for|at) (?P<v>[^.]+)$", "employer"),
     (r"(?P<e>.+?) (?:is |was )?(?:employed by|employed at) (?P<v>[^.]+)$", "employer"),
     (r"(?P<e>.+?) (?:was |is )?designed by (?P<v>[^.]+)$", "designer"),
     (r"(?P<e>.+?) (?:was |is )?written by (?P<v>[^.]+)$", "author"),
-    (r"(?P<e>.+?) (?:is|was) located in (?P<v>[^.]+)$", "location"),
     (r"(?P<e>.+?)'s (?P<a>birthplace|employer|occupation|capital|population|country|designer) is (?P<v>[^.]+)$", None),
-    # --- generic: "X is in Y" and guarded "X is a Y" (occupation) ---
-    # "is in" resolves in _match_sentence: country only when the value is a
-    # known country name, otherwise the neutral located_in attribute.
-    (r"(?P<e>.+?) is in (?P<v>[^.]+)$", "is_in"),
+    # --- generic location: one relation, one attribute name ---
+    # "is in", "is located in", "are situated in" and their past/plural forms
+    # all resolve in _match_sentence: country only when the value is a known
+    # country name, otherwise the neutral located_in attribute.
+    (r"(?P<e>.+?) (?:is|was|are|were|has been|have been) (?:located|situated) in (?P<v>[^.]+)$", "is_in"),
+    (r"(?P<e>.+?) (?:is|was|are|were) in (?P<v>[^.]+)$", "is_in"),
     (r"(?P<e>.+?) is an? (?P<v>[^.]+)$", "occupation"),
 ]
 
@@ -572,8 +583,11 @@ MAX_REPORTED_UNMATCHED = 50
 
 
 def _match_sentence(sentence):
-    """-> (entity, attribute, value) for one sentence, or None.
+    """-> list of (entity, attribute, value) rows for one sentence, or None.
 
+    Usually one row. A written-out date of birth gives two: `dob` (the year,
+    the lattice's year code) and `birthdate` (the date exactly as written),
+    so no part of the user's text is thrown away.
     A trailing period is optional (pasted notes often omit it)."""
     s = sentence.strip().rstrip(".")
     if not s:
@@ -590,6 +604,15 @@ def _match_sentence(sentence):
         if a == "is_in":
             # a country only when the object really is one, never a guess
             a = "country" if _is_country(v) else "located_in"
+        if a in ("dob_on", "dod_on"):
+            written = m.group("v").strip()
+            ym = re.search(r"\d{4}", written) or re.search(r"\d{3}", written)
+            if not ym:
+                continue  # a date with no year is not a date of birth/death
+            if a == "dob_on":
+                return [(ent, "dob", str(int(ym.group(0)))),
+                        (ent, "birthdate", written)]
+            return [(ent, "dod", written)]
         if a in ("birthplace", "deathplace") and re.fullmatch(r"-?\d{3,5}", v):
             # "was born in 1867" is a birth year, not a place
             a = "dob" if a == "birthplace" else "dod"
@@ -602,7 +625,7 @@ def _match_sentence(sentence):
             vtoks = v.split()
             if len(vtoks) > 4 or any(t[:1].isupper() and not t.isupper() for t in vtoks[1:]):
                 continue
-        return ent, a, v
+        return [(ent, a, v)]
     return None
 
 
@@ -634,8 +657,8 @@ def extract_text_facts(text):
         for sentence in _SENTENCE_SPLIT.split(ln):
             got = _match_sentence(sentence)
             if got:
-                ent, a, v = got
-                rows.append({"entity": ent, "attribute": a, "value": v})
+                for ent, a, v in got:
+                    rows.append({"entity": ent, "attribute": a, "value": v})
                 hit = True
         if hit:
             matched += 1
@@ -754,7 +777,7 @@ def query_text(store, question, root_index=None):
                 out = {"answered": True, "how": "summary", "link_how": how, "entity": linker.names[ent],
                        "facts": facts, "question": question}
                 if how == "fuzzy":
-                    out["warning"] = "fuzzy entity match — verify the entity is correct before trusting this summary"
+                    out["warning"] = "fuzzy entity match \u2014 verify the entity is correct before trusting this summary"
                     out["fuzzy_link"] = True
                 return out
         return {"answered": False, "how": "unknown-attribute", "question": question}
@@ -780,7 +803,7 @@ def query_text(store, question, root_index=None):
             out = {"answered": True, "how": "verify", "link_how": how, "verified": verified,
                    "entity": linker.names[ent], "attribute": attr, "value": v, "question": question}
             if how == "fuzzy":
-                out["warning"] = "fuzzy entity match — verify the entity is correct before trusting this value"
+                out["warning"] = "fuzzy entity match \u2014 verify the entity is correct before trusting this value"
                 out["fuzzy_link"] = True
             prov = _latest_provenance(entry["provenance"], linker.names[ent], attr, root_index)
             if prov: out["provenance"] = prov
@@ -788,7 +811,7 @@ def query_text(store, question, root_index=None):
     out = {"answered": True, "how": how, "entity": linker.names[ent],
            "attribute": attr, "value": v, "question": question}
     if how == "fuzzy":
-        out["warning"] = "fuzzy entity match — verify the entity is correct before trusting this value"
+        out["warning"] = "fuzzy entity match \u2014 verify the entity is correct before trusting this value"
         out["fuzzy_link"] = True
     prov = _latest_provenance(entry["provenance"], linker.names[ent], attr, root_index)
     if prov: out["provenance"] = prov
