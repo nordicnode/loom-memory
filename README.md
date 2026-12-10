@@ -46,6 +46,8 @@ The rest of the commands, one example each:
 ./loom merge --store ./s --csv more.csv            # bulk-add to an existing store
 ./loom compact --store ./s                         # keep the newest version, drop old ones
 ./loom stores --root ./                            # list the stores under a directory
+./loom extractors                                  # which parsers exist, which are installed
+./loom ingest-triples --text src.txt --candidates facts.json --store ./s2
 ./loom bench --quick                               # smoke benchmark
 ./loom test                                        # run the correctness suite
 ```
@@ -66,6 +68,7 @@ value.
 |---|---|
 | [docs/CLI.md](docs/CLI.md) | every subcommand, one example each, and the JSON shape |
 | [docs/PROSE.md](docs/PROSE.md) | the relation table, hedge rules, pronoun resolution, number and date normalisation |
+| [docs/PARSING.md](docs/PARSING.md) | propose-then-prove: the gate rules, the extractor tiers, per-extractor provenance |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | how the lattice works, the compiler, benchmark numbers, honest limits, repository map, build targets |
 | [docs/AGENT.md](docs/AGENT.md) | MCP tools, the exact-fact memory pattern, abstention meanings |
 | [CHANGELOG.md](CHANGELOG.md) | release history |
