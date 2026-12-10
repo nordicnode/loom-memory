@@ -13,6 +13,10 @@ import numpy as np
 from loom import Lattice
 from linkutil import (Linker2, build_csr, find_entity,
                       load_persisted_linker, normalize, trigrams)
+# the schema helpers are re-exported here for the CLI, the MCP server and the UI
+from loom_schema import (explain_fact, facts_by_attribute as _facts_by_attribute,
+                         list_aliases, load_aliases, query_text_batch,
+                         register_alias, suggestions as _attr_suggestions)
 
 
 _LOCK_HELD = {}
@@ -75,7 +79,8 @@ def _write_linker_files(store, names):
 
 _STORE_CACHE = {}
 _STORE_FILES = ("manifest.json", "lattice.npz", "persons.tsv", "persons.npz",
-                "linker.json", "linker.npz", "ambiguous.npy", "provenance.jsonl")
+                "linker.json", "linker.npz", "ambiguous.npy", "provenance.jsonl",
+                "aliases.json")
 
 
 def _store_sig(store):
@@ -183,7 +188,8 @@ def _cached_entry(store):
     entry = {"sig": sig, "man": man, "lat": lat,
              "linker": load_persisted_linker(store, man),
              "ambiguous": _load_ambiguous(store),
-             "provenance": _load_provenance(store)}
+             "provenance": _load_provenance(store),
+             "aliases": load_aliases(store)}
     if len(_STORE_CACHE) >= 4:
         _STORE_CACHE.pop(next(iter(_STORE_CACHE)))
     _STORE_CACHE[key] = entry
@@ -220,12 +226,20 @@ def load_store(store, writable=False):
     return man, lat
 
 
-def _canonical_attr(man, attr):
+def _canonical_attr(man, attr, aliases=None):
+    """Resolve an attribute name to its stored spelling.
+
+    An alias registered with `loom alias` resolves to its canonical attribute,
+    so `works_at` answers the same fact as `employer` (round-7 review).
+    """
     if attr in man["attrs"]:
         return attr
     low = {a.lower(): a for a in man["attrs"]}
-    if attr.lower() in low:
-        return low[attr.lower()]
+    key = attr.lower()
+    if aliases:
+        key = aliases.get(key, key)
+    if key in low:
+        return low[key]
     raise ValueError(f"unknown attribute {attr!r}; available: {man['attrs']}")
 
 
@@ -352,7 +366,7 @@ def _persons_from_csv(csv_path):
 def ingest_csv(csv_path, store, max_persons=None):
     people, attrs, skipped = _persons_from_csv(csv_path)
     return _build_store(people, attrs, store, max_persons, source_csv=os.path.abspath(csv_path),
-                        skipped_rows=skipped)
+                        skipped_rows=skipped, aliases=load_aliases(store))
 
 
 def ingest_people(people, attrs, store):
@@ -361,15 +375,19 @@ def ingest_people(people, attrs, store):
     return _build_store(people, list(attrs), store, None, source_csv=None)
 
 
-def _build_store(people, attrs, store, max_persons=None, source_csv=None, skipped_rows=0):
+def _build_store(people, attrs, store, max_persons=None, source_csv=None, skipped_rows=0,
+                 aliases=None):
     # Ingest hygiene (v11): canonical lowercase attributes (case variants
     # merge their value sets), stripped names, empty entity/value rows
     # skipped and counted rather than stored as facts. `skipped_rows` carries
     # in rows the CSV reader already rejected, so the count covers every row
-    # that produced no fact.
+    # that produced no fact. Registered aliases resolve to their canonical
+    # attribute here, so one relation keeps one attribute name (round 7).
+    amap = {str(k).strip().lower(): str(v).strip().lower() for k, v in (aliases or {}).items()}
     canon_attrs = []
     for a in attrs:
         la = str(a).strip().lower()
+        la = amap.get(la, la)
         if la and la not in canon_attrs:
             canon_attrs.append(la)
     skipped_rows = int(skipped_rows)
@@ -387,6 +405,7 @@ def _build_store(people, attrs, store, max_persons=None, source_csv=None, skippe
             if not la:
                 skipped_rows += 1
                 continue
+            la = amap.get(la, la)
             cleaned = {str(v).strip() for v in (vals if isinstance(vals, (set, list, tuple)) else {vals})}
             cleaned.discard("")
             if cleaned:
@@ -475,6 +494,11 @@ TEXT_PATTERNS = [
     (r"The capital of (?P<e>.+?) is (?P<v>[A-Z][^.]+)$", "capital"),
     # "Paris is the capital of France" -> Paris.capital_of = France
     (r"(?P<e>.+?) (?:is|was) the capital of (?P<v>[^.]+)$", "capital_of"),
+    # Round 7: "Ada Lovelace is the CEO of Y" is employment. The person is the
+    # entity and the organisation is the value, the same direction as
+    # "X worked for Y". The role word is not stored.
+    (r"(?P<e>.+?) (?:is|was) (?:the )?(?:CEO|CFO|CTO|COO|founder|co-founder|president"
+     r"|chairman|chairwoman|director|head) of (?P<v>[^.]+)$", "employer"),
     (r"(?P<e>.+?), (?:the )?CEO of (?P<v>[^.,]+)$", "employer"),
     # --- people ---
     (r"(?P<e>.+?) (?:was |is )?born on (?P<v>" + _DATE_VALUE + r")$", "dob_on"),
@@ -495,53 +519,7 @@ TEXT_PATTERNS = [
     (r"(?P<e>.+?) is an? (?P<v>[^.]+)$", "occupation"),
 ]
 
-# Round-2 review: "The tower is in Paris." must never become country=Paris.
-# The is-in relation only claims a country when the value is a known country;
-# every other value is stored under located_in. Names are compared after
-# normalize(), so case, accents and punctuation do not matter.
-_COUNTRY_LIST = (
-    "Afghanistan", "Albania", "Algeria", "Andorra", "Angola", "Antigua and Barbuda",
-    "Argentina", "Armenia", "Australia", "Austria", "Azerbaijan", "Bahamas", "Bahrain",
-    "Bangladesh", "Barbados", "Belarus", "Belgium", "Belize", "Benin", "Bhutan", "Bolivia",
-    "Bosnia and Herzegovina", "Botswana", "Brazil", "Brunei", "Bulgaria", "Burkina Faso",
-    "Burundi", "Cambodia", "Cameroon", "Canada", "Cape Verde", "Central African Republic",
-    "Chad", "Chile", "China", "Colombia", "Comoros", "Congo", "Costa Rica", "Croatia",
-    "Cuba", "Cyprus", "Czechia", "Czech Republic", "Democratic Republic of the Congo",
-    "Denmark", "Djibouti", "Dominica", "Dominican Republic", "Ecuador", "Egypt", "El Salvador",
-    "Equatorial Guinea", "Eritrea", "Estonia", "Eswatini", "Swaziland", "Ethiopia", "Fiji",
-    "Finland", "France", "Gabon", "Gambia", "Georgia", "Germany", "Ghana", "Greece",
-    "Grenada", "Guatemala", "Guinea", "Guinea-Bissau", "Guyana", "Haiti", "Honduras",
-    "Hungary", "Iceland", "India", "Indonesia", "Iran", "Iraq", "Ireland", "Israel",
-    "Italy", "Ivory Coast", "Cote d'Ivoire", "Jamaica", "Japan", "Jordan", "Kazakhstan",
-    "Kenya", "Kiribati", "Kuwait", "Kyrgyzstan", "Laos", "Latvia", "Lebanon", "Lesotho",
-    "Liberia", "Libya", "Liechtenstein", "Lithuania", "Luxembourg", "Madagascar", "Malawi",
-    "Malaysia", "Maldives", "Mali", "Malta", "Marshall Islands", "Mauritania", "Mauritius",
-    "Mexico", "Micronesia", "Moldova", "Monaco", "Mongolia", "Montenegro", "Morocco",
-    "Mozambique", "Myanmar", "Burma", "Namibia", "Nauru", "Nepal", "Netherlands",
-    "New Zealand", "Nicaragua", "Niger", "Nigeria", "North Korea", "North Macedonia",
-    "Macedonia", "Norway", "Oman", "Pakistan", "Palau", "Palestine", "Panama",
-    "Papua New Guinea", "Paraguay", "Peru", "Philippines", "Poland", "Portugal", "Qatar",
-    "Romania", "Russia", "Russian Federation", "Rwanda", "Saint Kitts and Nevis", "Saint Lucia",
-    "Saint Vincent and the Grenadines", "Samoa", "San Marino", "Sao Tome and Principe",
-    "Saudi Arabia", "Senegal", "Serbia", "Seychelles", "Sierra Leone", "Singapore", "Slovakia",
-    "Slovenia", "Solomon Islands", "Somalia", "South Africa", "South Korea", "South Sudan",
-    "Spain", "Sri Lanka", "Sudan", "Suriname", "Sweden", "Switzerland", "Syria", "Taiwan",
-    "Tajikistan", "Tanzania", "Thailand", "Timor-Leste", "Togo", "Tonga",
-    "Trinidad and Tobago", "Tunisia", "Turkey", "Turkiye", "Turkmenistan", "Tuvalu", "Uganda",
-    "Ukraine", "United Arab Emirates", "United Kingdom", "United States",
-    "United States of America", "Uruguay", "Uzbekistan", "Vanuatu", "Vatican City",
-    "Venezuela", "Vietnam", "Yemen", "Zambia", "Zimbabwe",
-)
-_COUNTRY_ALIASES = (
-    "England", "Scotland", "Wales", "Northern Ireland", "Britain", "Great Britain",
-    "UK", "US", "USA", "UAE", "Holland",
-)
-COUNTRY_NAMES = frozenset(normalize(n) for n in _COUNTRY_LIST + _COUNTRY_ALIASES)
-
-
-def _is_country(value):
-    s = re.sub(r"^the\s+", "", str(value).strip(), flags=re.IGNORECASE)
-    return normalize(s) in COUNTRY_NAMES
+from loom_countries import COUNTRY_NAMES, _is_country  # noqa: F401
 
 
 _HONORIFICS = {"dr", "mr", "mrs", "ms", "prof", "professor", "sir", "dame", "rev"}
@@ -706,7 +684,7 @@ def extract_text_facts(text):
                 rows.append({"entity": parts[0], "attribute": parts[1], "value": parts[2]})
                 matched += 1
                 continue
-            unmatched_lines.append({"line": lineno, "text": ln})
+            unmatched_lines.append({"line": lineno, "text": ln, "reason": "bad-triple"})
             continue
         hit = False
         only_skipped, skipped_kind = True, None
@@ -719,7 +697,7 @@ def extract_text_facts(text):
                 continue
             if _is_negated(sentence):
                 negations += 1
-                skipped_kind = "negation"
+                skipped_kind = "negated"
                 continue
             only_skipped = False
             got = _match_sentence(sentence)
@@ -730,9 +708,9 @@ def extract_text_facts(text):
         if hit:
             matched += 1
             continue
-        entry = {"line": lineno, "text": ln}
+        entry = {"line": lineno, "text": ln,
+                 "reason": skipped_kind if (only_skipped and skipped_kind) else "no-pattern"}
         if only_skipped and skipped_kind:
-            entry["reason"] = skipped_kind
             skipped_nonfacts += 1
         unmatched_lines.append(entry)
     shown = unmatched_lines[:MAX_REPORTED_UNMATCHED]
@@ -777,13 +755,18 @@ NEGATION_PHRASES = ["no longer", "never worked", "never employed", "does not wor
 def query_entity(store, entity, attr, root_index=None):
     entry = _cached_entry(store)
     man, lat, linker = entry["man"], entry["lat"], entry["linker"]
+    aliases = entry["aliases"]
     try:
-        attr = _canonical_attr(man, attr)
+        attr = _canonical_attr(man, attr, aliases)
     except ValueError:
         # an attribute the store does not have is "no answer", not an error:
-        # return the same abstention shape a missing fact uses.
+        # return the same abstention shape a missing fact uses, plus close
+        # names so a caller can correct itself (round-7 review).
         return {"answered": False, "how": "unknown-attribute", "entity": entity,
-                "attribute": attr, "available": list(man["attrs"])}
+                "attribute": attr, "available": list(man["attrs"]),
+                "suggestions": _attr_suggestions(man, attr, aliases),
+                "aliases": dict(aliases),
+                "hint": "use one of available/suggestions; registered aliases are accepted too"}
     ent, how = linker.exact_only(entity)  # typed path: NEVER fuzzy (v10 review)
     if ent is None:
         return {"answered": False, "how": how, "entity": entity, "attribute": attr}
@@ -837,13 +820,18 @@ def query_text(store, question, root_index=None):
         return {"answered": False, "how": "negation-unsupported", "question": question}
     entry = _cached_entry(store)
     man, lat, linker = entry["man"], entry["lat"], entry["linker"]
-    ent, ai, how = find_entity(question, linker, attrs=man["attrs"])
+    aliases = entry["aliases"]
+    # alias names take part in attribute parsing, then map back to canonical
+    link_attrs = list(man["attrs"]) + [a for a in sorted(aliases) if a not in man["attrs"]]
+    ent, ai, how = find_entity(question, linker, attrs=link_attrs)
     if ent is None and how == "ambiguous":
         ent2, how2 = _contextual_resolve(linker, man, lat, question)
         if ent2 is not None:
             ent, how = ent2, how2
     if ent is None:
         return {"answered": False, "how": how, "question": question}
+    if 0 <= ai < len(link_attrs) and ai >= len(man["attrs"]):
+        ai = man["attrs"].index(aliases[link_attrs[ai]])
     if ai < 0 or ai >= len(man["attrs"]):
         # entity-summary fallback: "Tell me about X" / "Who is X?"
         if re.search(r"(tell me about|who is|describe|what is .+ about)", ql):
@@ -901,7 +889,7 @@ def _mutate(store, entity, attr, code, expect_present=False, source=None, confid
     With expect_present, a missing fact returns how='missing-fact' unmutated."""
     with _store_lock(store):
         man, lat = load_store(store, writable=True)
-        attr = _canonical_attr(man, attr)
+        attr = _canonical_attr(man, attr, load_aliases(store))
         linker = load_persisted_linker(store, man)
         ent, how = linker.exact_only(entity)  # writes: exact identity only
         if ent is None:
@@ -940,15 +928,16 @@ def _mutate(store, entity, attr, code, expect_present=False, source=None, confid
 
 def update_fact(store, entity, attr, value, create_entity=False, create_attribute=False, source=None, confidence=None):
     man0, _ = load_store(store)
+    aliases = load_aliases(store)
     _rebuilt = False
     try:
-        attr = _canonical_attr(man0, attr)
+        attr = _canonical_attr(man0, attr, aliases)
     except ValueError:
         if not create_attribute:
             raise
         _rebuilt = bool(add_attribute(store, attr).get("rebuilt"))
         man0, _ = load_store(store)
-        attr = _canonical_attr(man0, attr)
+        attr = _canonical_attr(man0, attr, aliases)
     if create_entity:
         linker0 = load_persisted_linker(store, man0)
         ent0, how0 = linker0.exact_only(entity)
@@ -1028,7 +1017,8 @@ def _rebuild_store(store, man, lat, extra_person=None, extra_attr=None):
     if extra_person:
         people[f"e{len(names)}"] = {"name": extra_person}
     attrs = list(man["attrs"]) + ([extra_attr] if extra_attr else [])
-    summary = _build_store(people, attrs, store, None, source_csv=man.get("source_csv"))
+    summary = _build_store(people, attrs, store, None, source_csv=man.get("source_csv"),
+                           aliases=load_aliases(store))
     summary["rebuilt"] = True
     summary["history_reset"] = True
     return summary
@@ -1156,13 +1146,15 @@ def merge_csv(store, csv_path, source=None):
         name_to_idx = {}
         for i, n in enumerate(names):
             name_to_idx.setdefault(normalize(n), i)
+        aliases = load_aliases(store)
         new_entities, new_attrs = [], []
         for nm, a, _v in rows:
             if normalize(nm) not in name_to_idx and nm not in new_entities:
                 new_entities.append(nm)
-            if a.lower() not in [x.lower() for x in man["attrs"]] and a not in new_attrs \
-                    and a.lower() not in [x.lower() for x in new_attrs]:
-                new_attrs.append(a)
+            canon_a = aliases.get(a.lower(), a)
+            if canon_a.lower() not in [x.lower() for x in man["attrs"]] and canon_a not in new_attrs \
+                    and canon_a.lower() not in [x.lower() for x in new_attrs]:
+                new_attrs.append(canon_a)
         final_n = len(names) + len(new_entities)
         final_attrs = list(man["attrs"]) + new_attrs
         if final_n > (1 << int(man["ent_bits"])) or len(final_attrs) > (1 << int(man["attr_bits"])):
@@ -1207,7 +1199,7 @@ def merge_csv(store, csv_path, source=None):
             man["roots"] = [lat.root]
         for nm, a, v in rows:
             ent = name_to_idx[normalize(nm)]
-            canon = _canonical_attr(man, a)
+            canon = _canonical_attr(man, a, aliases)
             ai = man["attrs"].index(canon)
             key = (ai << man["ent_bits"]) | int(ent)
             old = do_lookup(man, lat, ent, canon)
@@ -1261,6 +1253,7 @@ def store_stats(store):
             "ambiguous_facts": (len(entry["ambiguous"])
                                 if os.path.exists(os.path.join(store, "ambiguous.npy"))
                                 else man.get("ambiguous_facts", 0)),
+            "by_attribute": _facts_by_attribute(man, lat),
             "roots": len(man.get("roots", [])), "skipped_rows": man.get("skipped_rows", 0),
             "source_csv": man.get("source_csv")}
 
