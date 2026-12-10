@@ -60,6 +60,23 @@ check("stats endpoint", status == 200 and json.loads(body).get("facts") == 3)
 status, body = req("POST", "/api/query-text", {"store": "/etc", "question": "x"})
 check("path outside roots -> 403", status == 403)
 
+# XSS guard (round 4): the API returns stored text as plain data, and the
+# answer renderer puts every stored string through esc() before innerHTML.
+xss_csv = ('entity,attribute,value\n'
+           '"<script>alert(1)</script>",note,"<img src=x onerror=alert(2)>"\n')
+status, body = req("POST", "/api/ingest-csv", {"store": store, "csv_text": xss_csv})
+check("markup payload ingests as data", status == 200)
+status, body = req("POST", "/api/query", {"store": store,
+    "entity": "<script>alert(1)</script>", "attribute": "note"})
+check("api returns the stored value verbatim",
+      json.loads(body).get("value") == "<img src=x onerror=alert(2)>")
+for frag in ["function esc(s)", "${esc(r.value)}", "${esc(r.entity)}",
+             "${esc(r.attribute)}", "esc(r.warning)"]:
+    check(f"renderer escapes {frag}", frag in html)
+check("esc() escapes the five HTML characters",
+      all(s in html for s in ['"&":"&amp;"', '"<":"&lt;"', '">":"&gt;"',
+                                "&quot;", "&#39;"]))
+
 status, body = req("GET", "/api/health")
 check("health endpoint", status == 200 and json.loads(body).get("ok") is True)
 
