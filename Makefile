@@ -19,6 +19,7 @@ test:
 	python3 prototype/test_reverse.py
 	python3 prototype/test_batch.py
 	python3 prototype/test_hard.py
+	python3 prototype/test_gate.py
 	python3 prototype/test_mcp.py
 	python3 prototype/fuzz_test.py
 	python3 prototype/test_oracle.py
