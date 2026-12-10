@@ -6,6 +6,8 @@ Examples:
   ./loom ingest --csv data/wikidata_people.csv --store /tmp/opencode/store
   ./loom ingest-text --text data/sample_facts.txt --store /tmp/opencode/docstore
   ./loom query --store /tmp/opencode/store --entity "Ada Lovelace" --attr employer
+  ./loom query --store /tmp/opencode/store --entity "Ada Lovelace"        # every fact about her
+  ./loom query --store /tmp/opencode/store --attr employer --value Google  # who works at Google
   ./loom query-text --store /tmp/opencode/store --question "When was Ada Lovelace born?"
   ./loom query-text --store /tmp/opencode/store --questions questions.txt
   ./loom alias --store /tmp/opencode/store --attribute employer --alias works_at
@@ -52,6 +54,18 @@ def cmd_ingest_text(args):
 
 
 def cmd_query(args):
+    if args.entity is not None and args.value is not None:
+        raise ValueError("use either --entity or --value, not both")
+    if args.value is not None:
+        if not args.attr:
+            raise ValueError("--value needs --attr: it answers 'which entities have this value'")
+        return emit(loom_core.reverse_lookup(args.store, args.attr, args.value, root_index=args.root),
+                    args.pretty)
+    if args.entity is None:
+        raise ValueError("either --entity or --value is required")
+    if not args.attr:
+        # "tell me everything about X" is the first command an agent reaches for
+        return emit(loom_core.entity_summary(args.store, args.entity, root_index=args.root), args.pretty)
     return emit(loom_core.query_entity(args.store, args.entity, args.attr, root_index=args.root), args.pretty)
 
 
@@ -223,8 +237,13 @@ def main(argv=None):
     pit.add_argument("--text", required=True); pit.add_argument("--store", required=True)
     pit.set_defaults(fn=cmd_ingest_text)
 
-    pq = sub.add_parser("query", help="exact entity+attribute lookup")
-    pq.add_argument("--store", required=True); pq.add_argument("--entity", required=True); pq.add_argument("--attr", required=True)
+    pq = sub.add_parser("query", help="lookup by entity+attribute, by entity alone, or by value (reverse)")
+    pq.add_argument("--store", required=True)
+    pq.add_argument("--entity", default=None,
+                    help="entity name; with no --attr, returns every fact stored for it")
+    pq.add_argument("--attr", default=None, help="attribute name (a registered alias is accepted)")
+    pq.add_argument("--value", default=None,
+                    help="reverse lookup: every entity holding this value (needs --attr)")
     pq.add_argument("--root", type=int, default=None, help="temporal root index (see stats/roots)")
     pq.set_defaults(fn=cmd_query)
 

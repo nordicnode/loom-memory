@@ -51,10 +51,11 @@ r = c.call("ping")
 check("ping", r["result"] == {})
 r = c.call("tools/list")
 names = [t["name"] for t in r["result"]["tools"]]
-check("tools/list has 15 loom tools",
-      len(names) == 15 and "loom_query_text" in names and "loom_merge" in names
+check("tools/list has 16 loom tools",
+      len(names) == 16 and "loom_query_text" in names and "loom_merge" in names
       and "loom_add_entity" in names
-      and {"loom_alias", "loom_aliases", "loom_explain", "loom_query_texts"} <= set(names))
+      and {"loom_alias", "loom_aliases", "loom_explain", "loom_query_texts",
+           "loom_who"} <= set(names))
 qt = [t for t in r["result"]["tools"] if t["name"] == "loom_query_text"][0]
 check("query_text schema requires store+question", qt["inputSchema"]["required"] == ["store_path", "question"])
 
@@ -89,7 +90,7 @@ r = c.tool("loom_query", {"store_path": store, "entity": "Nobody", "attribute": 
 check("abstention is a successful tool result", r["result"]["structuredContent"].get("answered") is False and not r["result"]["isError"])
 r = c.call("tools/call", {"name": "loom_nope", "arguments": {}})
 check("unknown tool -> -32602", r["error"]["code"] == -32602)
-r = c.call("tools/call", {"name": "loom_query", "arguments": {"store_path": store}})
+r = c.call("tools/call", {"name": "loom_who", "arguments": {"store_path": store}})
 check("missing arg -> -32602", r["error"]["code"] == -32602)
 r = c.call("no/such/method")
 check("unknown method -> -32601", r["error"]["code"] == -32601)
