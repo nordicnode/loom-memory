@@ -1,6 +1,8 @@
 """Round-11 tests: harder real sentences (subject lists, appositives, since
 clauses, two relations in one sentence) and opt-in pronoun resolution.
 Round 13 adds comma-less lists and store compaction.
+Round 14 adds markdown blocks, plural-verb company names, the document corpus,
+compact --dry-run, the MCP compact tool and the binary name index.
 Run: python3 prototype/test_hard.py
 """
 import csv, json, os, subprocess, sys, tempfile
@@ -253,5 +255,103 @@ rc, out = run("compact", "--store", tomb_store, "--keep-roots", "0")
 check("H10 --keep-roots 0 refuses cleanly", rc != 0 and "keep-roots" in str(out), out)
 check("H10 a refused compaction leaves the store answerable",
       val(tomb_store, "Paris", "population") == "2")
+
+# H11: a markdown document is read as a document, and the report says what it skipped.
+md_store = os.path.join(tmp, "mddoc")
+md_doc = doc("cities.md", """# Cities of Europe
+
+## France
+
+Lyon is in France and has a population of 522969.
+- Nice is in France.
+
+```python
+Madrid = "in Spain"
+```
+
+See https://example.com/Europe for more.
+
+| Name | Country |
+| --- | --- |
+| Bern | Switzerland |
+""")
+rc, out = run("ingest-text", "--text", md_doc, "--store", md_store)
+ex = out.get("extract") or {}
+check("H11 a heading is skipped and counted", (ex.get("skipped_kinds") or {}).get("heading") == 2, ex)
+check("H11 a code fence, a table row and a URL line are counted",
+      ex.get("skipped_blocks") and ex["skipped_blocks"] >= 4
+      and (ex.get("skipped_kinds") or {}).get("url") == 1, ex)
+check("H11 a bullet line stores its fact", val(md_store, "Nice", "located_in") == "France")
+check("H11 a plain paragraph stores its fact", val(md_store, "Lyon", "located_in") == "France")
+check("H11 nothing from a fence, a URL or a table is stored",
+      val(md_store, "Madrid", "located_in") is None and val(md_store, "Bern", "located_in") is None
+      and run("query", "--store", md_store, "--entity", "See")[1].get("answered") is False)
+
+# H12: a company name with a plural verb keeps its name and stores the fact.
+co_store = os.path.join(tmp, "companies")
+run("ingest-text", "--text", doc("co.txt", "Barnes and Noble are headquartered in New York.\n"
+                                        "Procter and Gamble are headquartered in Cincinnati.\n"
+                                        "Lyon and Nice are in France.\n"),
+    "--store", co_store)
+check("H12 a plural-verb company stays one entity",
+      val(co_store, "Barnes and Noble", "headquarters") == "New York")
+check("H12 the second plural-verb company too",
+      val(co_store, "Procter and Gamble", "headquarters") == "Cincinnati")
+check("H12 a real list still expands",
+      val(co_store, "Lyon", "located_in") == "France" and val(co_store, "Nice", "located_in") == "France")
+
+# H13: the document corpus benchmark reports what it measured.
+import bench_docs
+bd = bench_docs.run()
+check("H13 the corpus is at least 200 lines over 8 documents",
+      bd["lines"] >= 200 and bd["documents"] >= 8, bd)
+check("H13 recall on stated facts is at least 0.75", bd["recall"] >= 0.75, bd["recall"])
+check("H13 no fact is stored where the corpus states none", bd["false_facts"] == 0, bd["false_facts"])
+
+# H14: compact --dry-run reports a real rebuild and changes nothing.
+dry_store = os.path.join(tmp, "dry")
+run("ingest", "--csv", doc("dry.csv", "entity,attribute,value\nLyon,population,1\n"), "--store", dry_store)
+rows = "entity,attribute,value\n" + "".join("Lyon,population,%d\n" % (100 + i) for i in range(5))
+run("update-batch", "--store", dry_store, "--csv", doc("dryu.csv", rows))
+roots_before = run("stats", "--store", dry_store)[1].get("roots")
+rc, out = run("compact", "--store", dry_store, "--dry-run")
+check("H14 --dry-run reports the sizes",
+      rc == 0 and isinstance(out.get("bytes_before"), int) and isinstance(out.get("bytes_after"), int)
+      and out.get("bytes_after") < out.get("bytes_before"), out)
+check("H14 --dry-run drops no root from disk",
+      run("stats", "--store", dry_store)[1].get("roots") == roots_before, roots_before)
+
+# H15: the MCP server offers loom_compact with the same result shape.
+import mcp_server
+check("H15 loom_compact is an MCP tool", "loom_compact" in mcp_server.TOOLS)
+_desc, schema, fn = mcp_server.TOOLS["loom_compact"]
+check("H15 the tool takes store_path, keep_roots and dry_run",
+      set(schema["properties"]) >= {"store_path", "keep_roots", "dry_run"}, schema)
+mcp_out = fn({"store_path": dry_store, "keep_roots": 1, "dry_run": True})
+check("H15 the tool returns the CLI result shape",
+      mcp_out.get("ok") is True and "bytes_before" in mcp_out and "dropped_roots" in mcp_out, mcp_out)
+
+# H16: a store above the index threshold keeps binary index files.
+import hashlib
+import fastidx
+big_dir = os.path.join(tmp, "bigidx")
+people = {"p%d" % i: {"name": "Person %05d" % i, "dob": {1900 + i % 100}} for i in range(fastidx.LARGE_NAMES + 1)}
+loom_core._build_store(people, ["dob"], big_dir)
+man = json.load(open(os.path.join(big_dir, "manifest.json")))
+check("H16 the manifest keeps the human-readable part only",
+      bool(man.get("index")) and "vocab" not in man and man["index"]["n_names"] == len(people), man)
+check("H16 names.idx and values.idx are written",
+      all(os.path.exists(os.path.join(big_dir, f)) for f in (fastidx.NAME_FILE, fastidx.VALUE_FILE)))
+check("H16 the binary index answers an exact name",
+      fastidx.lookup(big_dir, "person 00007")[0] == 7)
+h1 = hashlib.sha256(open(os.path.join(big_dir, fastidx.NAME_FILE), "rb").read()).hexdigest()
+fastidx.write_name_index(big_dir, [p["name"] for p in people.values()])
+h2 = hashlib.sha256(open(os.path.join(big_dir, fastidx.NAME_FILE), "rb").read()).hexdigest()
+check("H16 the same store writes the same index bytes", h1 == h2)
+fast = fastidx.try_query(big_dir, "Person 00007", "dob")
+check("H16 the numpy-free path answers that store", fast is not None and fast.get("value") == "1907", fast)
+check("H16 the CLI answers it too", val(big_dir, "Person 00007", "dob") == "1907")
+check("H16 stats reports the binary index",
+      run("stats", "--store", big_dir)[1].get("name_index", {}).get("binary") is True)
 
 print("\nALL HARD-SENTENCE TESTS PASSED")
