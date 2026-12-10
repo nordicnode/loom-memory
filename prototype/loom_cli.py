@@ -62,7 +62,12 @@ def cmd_delete(args):
 def cmd_update(args):
     return emit(loom_core.update_fact(args.store, args.entity, args.attr, args.value,
                                       create_entity=args.create_entity,
-                                      create_attribute=args.create_attribute), args.pretty)
+                                      create_attribute=args.create_attribute,
+                                      source=args.source, confidence=args.confidence), args.pretty)
+
+
+def cmd_merge(args):
+    return emit(loom_core.merge_csv(args.store, args.csv, source=args.source), args.pretty)
 
 
 def cmd_add_entity(args):
@@ -159,9 +164,16 @@ def main(argv=None):
     pu = sub.add_parser("update", help="persistent single-fact update (path-copying)")
     pu.add_argument("--store", required=True); pu.add_argument("--entity", required=True)
     pu.add_argument("--attr", required=True); pu.add_argument("--value", required=True)
+    pu.add_argument("--source", default=None, help="provenance source label")
+    pu.add_argument("--confidence", type=float, default=None, help="provenance confidence 0..1")
     pu.add_argument("--create-entity", action="store_true", help="add the entity first if unknown")
     pu.add_argument("--create-attribute", action="store_true", help="add the attribute first if unknown")
     pu.set_defaults(fn=cmd_update)
+
+    pm = sub.add_parser("merge", help="bulk-merge a CSV of facts into an existing store")
+    pm.add_argument("--store", required=True); pm.add_argument("--csv", required=True)
+    pm.add_argument("--source", default=None, help="provenance source label recorded per fact")
+    pm.set_defaults(fn=cmd_merge)
 
     pae = sub.add_parser("add-entity", help="append a new entity (rebuild only at bit capacity)")
     pae.add_argument("--store", required=True); pae.add_argument("--name", required=True)

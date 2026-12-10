@@ -183,8 +183,8 @@ def parse_attr_for(q, attrs):
         for k in keys:
             if " " in k:
                 if k in ql: score += 2
-            elif k in qtoks:
-                score += 1
+            elif k in qtoks or (len(k) >= 4 and any(t.startswith(k) for t in qtoks)):
+                score += 1  # stem match: employ->employs/employed, compan->company
         for t in all_toks[ai]:
             if t in qtoks and sum(1 for ts in all_toks if t in ts) == 1:
                 score += 2
@@ -340,10 +340,30 @@ def build_csr(index_dict):
     return vocab, offsets, ids
 
 
+def _decode_vocab(offsets, blob):
+    out = []
+    for i in range(len(offsets) - 1):
+        out.append(bytes(blob[offsets[i]:offsets[i+1]]).decode("utf-8"))
+    return out
+
+
 def load_persisted_linker(store_dir, man):
-    """Load PersistedLinker for a v2 store; fall back to Linker2 for v1."""
+    """Load PersistedLinker for a v2/v3 store; fall back to Linker2 for v1."""
     import json as _json, os as _os
-    if man.get("format") == 2 and _os.path.exists(_os.path.join(store_dir, man.get("linker_file", "linker.json"))):
+    import numpy as _np
+    linker_file = man.get("linker_file", "linker.json")
+    if man.get("format", 1) >= 2 and linker_file.endswith(".npz") \
+            and _os.path.exists(_os.path.join(store_dir, linker_file)):
+        pd = _np.load(_os.path.join(store_dir, man.get("persons_file", "persons.npz")))
+        poff, pblob = pd["offsets"].tolist(), pd["bytes"]
+        names = _decode_vocab(poff, pblob)
+        norms = [normalize(n) for n in names]
+        ld = _np.load(_os.path.join(store_dir, linker_file))
+        def csr(prefix):
+            vocab = _decode_vocab(ld[f"{prefix}_vocab_off"].tolist(), ld[f"{prefix}_vocab_bytes"])
+            return (vocab, ld[f"{prefix}_offsets"].tolist(), ld[f"{prefix}_ids"].tolist())
+        return PersistedLinker(names, norms, csr("exact"), csr("token"), csr("tri"))
+    if man.get("format") == 2 and _os.path.exists(_os.path.join(store_dir, linker_file)):
         names, norms = [], []
         with open(_os.path.join(store_dir, man.get("persons_file", "persons.tsv")), encoding="utf-8") as f:
             for line in f:

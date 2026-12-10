@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "loom-memory"
+version = "0.9.0"
+description = "Exact compiled lattice memory for LLMs: fast, accurate fact retrieval with abstention"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "nordicnode" }]
+keywords = ["llm", "memory", "retrieval", "mcp", "vector-search-alternative"]
+dependencies = ["numpy"]
+
+[project.scripts]
+loom = "loom_cli:main"
+
+[project.urls]
+Repository = "https://github.com/nordicnode/loom-memory"
+
+[tool.setuptools]
+py-modules = ["loom", "loom_core", "linkutil", "loom_cli", "mcp_server", "ui_server", "loom_fast"]
+
+[tool.setuptools.package-dir]
+"" = "prototype"

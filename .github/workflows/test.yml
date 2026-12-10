@@ -1,0 +1,37 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install numpy
+        run: pip install numpy
+      - name: Run test suites (library, CLI, MCP, fuzz, UI)
+        run: make test
+
+  c:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install numpy
+        run: pip install numpy
+      - name: Build C engine and library
+        run: |
+          gcc -O3 -march=native -Wall -o core/loom_bench core/loom_bench.c
+          gcc -O3 -march=native -fPIC -shared -Wall -o core/libloom.so core/loomlib.c
+      - name: C library equivalence + speed test
+        run: python3 prototype/test_fast.py

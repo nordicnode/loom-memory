@@ -106,11 +106,14 @@ TOOLS = {
         "number of new lattice nodes created.",
         _schema({"store_path": _str(), "entity": _str(), "attribute": _str(), "value": _str(),
                  "create_entity": {"type": "boolean", "description": "add the entity first if unknown"},
-                 "create_attribute": {"type": "boolean", "description": "add the attribute first if unknown"}},
+                 "create_attribute": {"type": "boolean", "description": "add the attribute first if unknown"},
+                 "source": _str({"description": "provenance source label recorded with the fact"}),
+                 "confidence": {"type": "number", "description": "provenance confidence 0..1"}},
                 ["store_path", "entity", "attribute", "value"]),
         lambda a: loom_core.update_fact(
             check_path(a["store_path"], "store_path"), a["entity"], a["attribute"], a["value"],
-            create_entity=bool(a.get("create_entity")), create_attribute=bool(a.get("create_attribute"))),
+            create_entity=bool(a.get("create_entity")), create_attribute=bool(a.get("create_attribute")),
+            source=a.get("source"), confidence=a.get("confidence")),
     ),
     "loom_add_entity": (
         "Append a new entity to a store without recompiling (rebuilds only "
@@ -123,6 +126,16 @@ TOOLS = {
         "(rebuilds only when attribute-bit capacity is exhausted).",
         _schema({"store_path": _str(), "attribute": _str()}, ["store_path", "attribute"]),
         lambda a: loom_core.add_attribute(check_path(a["store_path"], "store_path"), a["attribute"]),
+    ),
+    "loom_merge": (
+        "Bulk-merge a CSV of facts into an existing store in one pass "
+        "(new entities/attributes appended; rebuild only at bit capacity). "
+        "Each merged fact gets a provenance record.",
+        _schema({"store_path": _str(), "csv_path": _str(), "source": _str()},
+                ["store_path", "csv_path"]),
+        lambda a: loom_core.merge_csv(
+            check_path(a["store_path"], "store_path"), check_path(a["csv_path"], "csv_path"),
+            source=a.get("source")),
     ),
     "loom_delete": (
         "Delete a fact from a LOOM store (tombstone; earlier temporal roots "

@@ -104,6 +104,7 @@ Measured on this repo’s benchmarks (details + caveats in [`results/RESULTS.md`
 | Real-world accuracy | Wikidata people: **92.8%** end-to-end, **99.96%** precision on answered questions (BM25 baseline: 41%) |
 | Temporal queries | as-of snapshots **100%** vs 16% for a latest-only store |
 | Updates | ~depth new nodes per changed fact; every old version stays queryable |
+| Total store size (incl. names + linker) | ~89 B/fact at 290k facts (200k people, binary linker); lattice alone is 6.9 B/fact — `loom stats` reports both |
 
 Honest limits: a plain hash map is still faster for single CPU point lookups (LOOM wins on size, batching, and versioning); GPU timings exclude data transfer and the LLM; the embedding baseline in our tests is a weak hashed-token encoder, not a production model. LOOM complements semantic/vector search — it replaces the *exact-fact* layer, it doesn’t do fuzzy document discovery. CLI invocations cost ~0.2 s of process startup regardless of lookup speed (nanoseconds are the in-process lattice walk, not shells). Sparse stores are exact: missing facts return `missing-fact` abstentions, never a neighbour’s value. Small or very sparse stores carry higher per-fact overhead (~18–20 B/fact on toy stores vs 3.3 B/fact at 10M facts) — lattice structure dominates until scale.
 

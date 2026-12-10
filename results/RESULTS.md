@@ -194,6 +194,36 @@ value. C full-corpus verification at 1M facts after the fix: 0 errors
 (node counts moved by <10).
 
 
+## v10: caching, total-bytes accounting, provenance, merge
+
+**Query latency (the reload tax, fixed):** in-process `query_text` reloads
+the whole store per call unless cached. With the process-local store cache:
+20k-person store cold 64 ms → warm **0.11 ms/query**; 200k-person store
+cold 0.56 s → warm **0.06 ms/query** (measured). CLI invocations remain
+~0.2 s wall (interpreter + index load, once per process).
+
+**Total store bytes vs lattice bytes (honest accounting):**
+
+| Store | Lattice | Names+linker | Total | Total/fact |
+|---|---|---|---|---|
+| Wikidata demo (22,263 facts, v2 JSON linker) | 0.17 MB | 0.40 MB | 0.57 MB | 25 B |
+| IMDb hard (289,702 facts, v2 JSON linker) | 4.2 MB | 37.0 MB | 41.5 MB | 143 B |
+| IMDb hard (v3 binary linker, estimated) | 4.2 MB | ~21 MB | ~26 MB | ~89 B |
+
+The lattice-only headline (3.3 B/fact at 10M synthetic facts) excludes
+names and linker indexes, which dominate at person scale. `loom stats`
+now reports both `lattice_bytes` and `store_bytes_total`.
+
+**Provenance:** every ingest/update/delete/merge appends to
+`provenance.jsonl` (ts, op, source, confidence, root_index); queries
+return the latest provenance for the fact. **Merge:** one locked pass
+adds entities/attributes/facts (rebuild only at bit capacity), verified
+end-to-end in `test_cli.py`/`test_mcp.py`. **Router:** stem matching
+(employs/company), verification answers (`verified: true/false`),
+entity summaries for "tell me about X", negotiation-free abstention on
+unknown attributes.
+
+
 ## Caveats
 
 1. Embedding baseline: hashed-token embeddings (no external model here);

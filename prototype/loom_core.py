@@ -5,6 +5,7 @@ ValueError/FileNotFoundError with a human-readable message. Abstention is
 a normal result: {"answered": False, "how": "ambiguous"|"abstain", ...}.
 """
 import csv, fcntl, json, math, os, re
+from datetime import datetime, timezone
 from collections import defaultdict
 from contextlib import contextmanager
 
@@ -42,11 +43,14 @@ def _store_lock(store):
 
 
 def _write_linker_files(store, names):
-    """Write persons.tsv + CSR linker.json for a name list (store format v2)."""
+    """Write binary persons.npz + CSR linker.npz for a name list (store format v3)."""
     norms = [normalize(n) for n in names]
-    with open(os.path.join(store, "persons.tsv"), "w", encoding="utf-8") as f:
-        for nm, nn in zip(names, norms):
-            f.write(f"{nm}\t{nn}\n")
+    blobs, poff = [], [0]
+    for nm in names:
+        b = nm.encode("utf-8"); blobs.append(b); poff.append(poff[-1] + len(b))
+    np.savez(os.path.join(store, "persons.npz"),
+             offsets=np.array(poff, dtype=np.int64),
+             bytes=np.frombuffer(b"".join(blobs), dtype=np.uint8))
     ex_idx, tok_idx, tri_idx = defaultdict(list), defaultdict(list), defaultdict(list)
     for i, nm in enumerate(norms):
         ex_idx[nm].append(i)
@@ -55,9 +59,111 @@ def _write_linker_files(store, names):
     def csr_json(d):
         v, off, ids = build_csr(d)
         return {"vocab": v, "offsets": off, "ids": ids}
-    with open(os.path.join(store, "linker.json"), "w", encoding="utf-8") as f:
-        json.dump({"exact": csr_json(ex_idx), "token": csr_json(tok_idx), "tri": csr_json(tri_idx)}, f, ensure_ascii=False)
+    arrays = {}
+    for prefix, d in (("exact", ex_idx), ("token", tok_idx), ("tri", tri_idx)):
+        vocab, offsets, ids = build_csr(d)
+        vblob, voff = [], [0]
+        for v in vocab:
+            b = v.encode("utf-8"); vblob.append(b); voff.append(voff[-1] + len(b))
+        arrays[f"{prefix}_vocab_off"] = np.array(voff, dtype=np.int64)
+        arrays[f"{prefix}_vocab_bytes"] = np.frombuffer(b"".join(vblob), dtype=np.uint8)
+        arrays[f"{prefix}_offsets"] = np.array(offsets, dtype=np.int64)
+        arrays[f"{prefix}_ids"] = np.array(ids, dtype=np.int32)
+    np.savez(os.path.join(store, "linker.npz"), **arrays)
     return norms
+
+
+_STORE_CACHE = {}
+_STORE_FILES = ("manifest.json", "lattice.npz", "persons.tsv", "persons.npz",
+                "linker.json", "linker.npz", "ambiguous.npy", "provenance.jsonl")
+
+
+def _store_sig(store):
+    parts = []
+    for fn in _STORE_FILES:
+        pth = os.path.join(store, fn)
+        try:
+            st = os.stat(pth)
+            parts.append((fn, st.st_mtime_ns, st.st_size))
+        except OSError:
+            parts.append((fn, None, None))
+    return tuple(parts)
+
+
+def _store_total_bytes(store):
+    total = 0
+    for fn in os.listdir(store):
+        if fn == ".lock":
+            continue
+        fp = os.path.join(store, fn)
+        if os.path.isfile(fp):
+            total += os.path.getsize(fp)
+    return total
+
+
+def _now_iso():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _append_provenance(store, event):
+    with open(os.path.join(store, "provenance.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(event, ensure_ascii=False) + "\n")
+
+
+def _load_provenance(store):
+    path = os.path.join(store, "provenance.jsonl")
+    events = []
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    events.append(json.loads(line))
+                except Exception:
+                    continue
+    return events
+
+
+def _latest_provenance(events, entity, attr):
+    fallback = None
+    for ev in reversed(events):
+        if ev.get("op") == "ingest":
+            fallback = ev
+            break
+    for ev in reversed(events):
+        if ev.get("op") in ("update", "delete", "merge") and ev.get("entity") == entity and ev.get("attribute") == attr:
+            return {"ts": ev.get("ts"), "op": ev["op"], "source": ev.get("source"),
+                    "confidence": ev.get("confidence"), "root_index": ev.get("root_index")}
+    if fallback is not None:
+        return {"ts": fallback.get("ts"), "op": "ingest", "source": fallback.get("source"),
+                "confidence": fallback.get("confidence"), "root_index": 0}
+    return None
+
+
+def _cached_entry(store):
+    """Process-local store cache: manifest+lattice+linker parsed once per
+    store version (invalidated by file mtimes). This is what makes repeated
+    in-process / MCP queries cost ~0.2 ms instead of reloading indexes."""
+    key = os.path.realpath(store)
+    sig = _store_sig(store)
+    ent = _STORE_CACHE.get(key)
+    if ent is not None and ent["sig"] == sig:
+        return ent
+    man, lat = load_store(store)
+    entry = {"sig": sig, "man": man, "lat": lat,
+             "linker": load_persisted_linker(store, man),
+             "ambiguous": _load_ambiguous(store),
+             "provenance": _load_provenance(store)}
+    if len(_STORE_CACHE) >= 4:
+        _STORE_CACHE.pop(next(iter(_STORE_CACHE)))
+    _STORE_CACHE[key] = entry
+    return entry
+
+
+def _invalidate_cache(store):
+    _STORE_CACHE.pop(os.path.realpath(store), None)
 
 
 def _write_manifest(store, man):
@@ -200,9 +306,9 @@ def _build_store(people, attrs, store, max_persons=None, source_csv=None):
     lat = Lattice(depth).build(keys, vals)
     os.makedirs(store, exist_ok=True)
     norms = [normalize(e["name"]) for e in persons]
-    man = {"format": 2, "depth": depth, "ent_bits": ent_bits, "attr_bits": attr_bits,
+    man = {"format": 3, "depth": depth, "ent_bits": ent_bits, "attr_bits": attr_bits,
            "attrs": attrs, "n_persons": len(persons),
-           "persons_file": "persons.tsv", "linker_file": "linker.json",
+           "persons_file": "persons.npz", "linker_file": "linker.npz",
            "vocab": {a: ([str(v) for v in vocab[a]] if a == "dob" else vocab[a]) for a in attrs},
            "ambiguous_facts": ambiguous, "n_facts": int(len(keys)),
            "bytes_per_fact": round(lat.storage_bytes() / len(keys), 2),
@@ -210,13 +316,17 @@ def _build_store(people, attrs, store, max_persons=None, source_csv=None):
            "roots": [lat.root]}
     with _store_lock(store):
         lat.save(os.path.join(store, "lattice.npz"))
+        _append_provenance(store, {"ts": _now_iso(), "op": "ingest",
+                                   "source": source_csv, "facts": int(len(keys))})
         amb_path = os.path.join(store, "ambiguous.npy")
         np.save(amb_path + ".tmp.npy", np.array(sorted(ambiguous_keys), dtype=np.uint64))
         os.replace(amb_path + ".tmp.npy", amb_path)
         _write_linker_files(store, [e["name"] for e in persons])
         _write_manifest(store, man)
+    total_b = _store_total_bytes(store)
     return {"ok": True, "store": store, "persons": len(persons), "facts": int(len(keys)),
-            "depth": depth, "bytes_per_fact": man["bytes_per_fact"], "ambiguous_facts": ambiguous}
+            "depth": depth, "bytes_per_fact": man["bytes_per_fact"], "ambiguous_facts": ambiguous,
+            "store_bytes_total": total_b, "total_bytes_per_fact": round(total_b / max(1, len(keys)), 2)}
 
 
 TEXT_PATTERNS = [
@@ -325,9 +435,9 @@ NEGATION_PHRASES = ["no longer", "never worked", "never employed", "does not wor
 
 
 def query_entity(store, entity, attr, root_index=None):
-    man, lat = load_store(store)
+    entry = _cached_entry(store)
+    man, lat, linker = entry["man"], entry["lat"], entry["linker"]
     attr = _canonical_attr(man, attr)
-    linker = load_persisted_linker(store, man)
     ent, how = linker.link(entity)
     if ent is None:
         return {"answered": False, "how": how, "entity": entity, "attribute": attr}
@@ -338,44 +448,20 @@ def query_entity(store, entity, attr, root_index=None):
     if v is None:
         return {"answered": False, "how": "missing-fact", "entity": linker.names[ent], "attribute": attr}
     out = {"answered": True, "how": how, "entity": linker.names[ent], "attribute": attr, "value": v}
-    if key in _load_ambiguous(store):
+    if key in entry["ambiguous"]:
         out["multi_valued"] = True
         out["warning"] = "multiple values stored for this fact; returning the first (sorted)"
+    prov = _latest_provenance(entry["provenance"], linker.names[ent], attr)
+    if prov: out["provenance"] = prov
     return out
-
-
-def _contextual_resolve(linker, man, lat, question):
-    """Resolve an ambiguous mention using other question tokens: score each
-    candidate person by overlap between their stored values and the rest of
-    the question. Returns (ent_idx, "contextual") or (None, "ambiguous")."""
-    from linkutil import capital_spans as _spans
-    candidates = []
-    for sp in _spans(question):
-        lst = linker.exact_lookup(normalize(sp))
-        if len(lst) > 1:
-            candidates = list(lst); break
-    if not candidates:
-        return None, "ambiguous"
-    qtoks = set(normalize(question).split())
-    scores = []
-    for ent in candidates:
-        vtoks = set()
-        for a in man["attrs"]:
-            v = do_lookup(man, lat, ent, a)
-            if v: vtoks |= set(normalize(str(v)).split())
-        scores.append((len(qtoks & vtoks), ent))
-    scores.sort(reverse=True)
-    if scores and scores[0][0] > 0 and (len(scores) == 1 or scores[0][0] > scores[1][0]):
-        return scores[0][1], "contextual"
-    return None, "ambiguous"
 
 
 def query_text(store, question, root_index=None):
     ql = question.lower()
     if any(ph in ql for ph in NEGATION_PHRASES):
         return {"answered": False, "how": "negation-unsupported", "question": question}
-    man, lat = load_store(store)
-    linker = load_persisted_linker(store, man)
+    entry = _cached_entry(store)
+    man, lat, linker = entry["man"], entry["lat"], entry["linker"]
     ent, ai, how = find_entity(question, linker, attrs=man["attrs"])
     if ent is None and how == "ambiguous":
         ent2, how2 = _contextual_resolve(linker, man, lat, question)
@@ -384,6 +470,15 @@ def query_text(store, question, root_index=None):
     if ent is None:
         return {"answered": False, "how": how, "question": question}
     if ai < 0 or ai >= len(man["attrs"]):
+        # entity-summary fallback: "Tell me about X" / "Who is X?"
+        if re.search(r"(tell me about|who is|describe|what is .+ about)", ql):
+            facts = {}
+            for a in man["attrs"]:
+                v0 = do_lookup(man, lat, ent, a, root_id=_resolve_root(man, lat, root_index))
+                if v0 is not None: facts[a] = v0
+            if facts:
+                return {"answered": True, "how": "summary", "entity": linker.names[ent],
+                        "facts": facts, "question": question}
         return {"answered": False, "how": "unknown-attribute", "question": question}
     attr = man["attrs"][ai]
     key = (ai << man["ent_bits"]) | int(ent)
@@ -392,15 +487,30 @@ def query_text(store, question, root_index=None):
     if v is None:
         return {"answered": False, "how": "missing-fact", "entity": linker.names[ent],
                 "attribute": attr, "question": question}
+    # verification phrasing: "Is it true X works for Y?" -> compare Y to stored value
+    if ql.startswith(("is it true", "is ", "does ", "did ")):
+        from linkutil import capital_spans as _caps
+        ent_norm = normalize(linker.names[ent])
+        others = [normalize(sp) for sp in _caps(question) if normalize(sp) != ent_norm]
+        if others:
+            vnorm = normalize(str(v))
+            verified = any(o == vnorm or o in vnorm or vnorm in o for o in others)
+            out = {"answered": True, "how": "verify", "verified": verified,
+                   "entity": linker.names[ent], "attribute": attr, "value": v, "question": question}
+            prov = _latest_provenance(entry["provenance"], linker.names[ent], attr)
+            if prov: out["provenance"] = prov
+            return out
     out = {"answered": True, "how": how, "entity": linker.names[ent],
            "attribute": attr, "value": v, "question": question}
-    if key in _load_ambiguous(store):
+    prov = _latest_provenance(entry["provenance"], linker.names[ent], attr)
+    if prov: out["provenance"] = prov
+    if key in entry["ambiguous"]:
         out["multi_valued"] = True
         out["warning"] = "multiple values stored for this fact; returning the first (sorted)"
     return out
 
 
-def _mutate(store, entity, attr, code, expect_present=False):
+def _mutate(store, entity, attr, code, expect_present=False, source=None, confidence=None):
     """Locked load-modify-save shared by update/delete. code=-1 deletes.
     With expect_present, a missing fact returns how='missing-fact' unmutated."""
     with _store_lock(store):
@@ -433,10 +543,16 @@ def _mutate(store, entity, attr, code, expect_present=False):
         result = {"entity": linker.names[ent], "attribute": attr, "how": how,
                   "previous_value": old_value, "nodes_added": lat.n_nodes - nodes_before,
                   "root_index": len(man["roots"]) - 1}
+        _append_provenance(store, {"ts": _now_iso(), "op": "delete" if int(code) < 0 else "update",
+                                   "entity": linker.names[ent], "attribute": attr,
+                                   "value": decode_value(man, attr, code), "previous_value": old_value,
+                                   "source": source, "confidence": confidence,
+                                   "root_index": len(man["roots"]) - 1})
+        _invalidate_cache(store)
         return result, man, lat, ent, attr, key
 
 
-def update_fact(store, entity, attr, value, create_entity=False, create_attribute=False):
+def update_fact(store, entity, attr, value, create_entity=False, create_attribute=False, source=None, confidence=None):
     man0, _ = load_store(store)
     try:
         attr = _canonical_attr(man0, attr)
@@ -454,7 +570,7 @@ def update_fact(store, entity, attr, value, create_entity=False, create_attribut
     if attr == "dob":
         try: code = int(value)
         except ValueError: raise ValueError(f"dob value must be a year integer, got {value!r}")
-        result, *_ = _mutate(store, entity, attr, code)
+        result, *_ = _mutate(store, entity, attr, code, source=source, confidence=confidence)
         if "entity" not in result:
             return {"updated": False, "how": result["how"], "entity": entity, "attribute": attr}
         result = {"updated": True, **result}
@@ -471,7 +587,7 @@ def update_fact(store, entity, attr, value, create_entity=False, create_attribut
             code = len(vocab); vocab.append(value)
         man["vocab"][attr] = vocab
         _write_manifest(store, man)
-    result, *_ = _mutate(store, entity, attr, code)
+    result, *_ = _mutate(store, entity, attr, code, source=source, confidence=confidence)
     if "entity" not in result:
         return {"updated": False, "how": result["how"], "entity": entity, "attribute": attr}
     result = {"updated": True, **result}
@@ -479,8 +595,8 @@ def update_fact(store, entity, attr, value, create_entity=False, create_attribut
     return result
 
 
-def delete_fact(store, entity, attr):
-    result, *_ = _mutate(store, entity, attr, -1, expect_present=True)
+def delete_fact(store, entity, attr, source=None):
+    result, *_ = _mutate(store, entity, attr, -1, expect_present=True, source=source)
     if result.get("how") == "missing-fact":
         return {"deleted": False, "how": "missing-fact", "entity": result.get("entity", entity), "attribute": result.get("attribute", attr)}
     if "entity" not in result:
@@ -493,6 +609,10 @@ def delete_fact(store, entity, attr):
 
 
 def _store_names(store, man):
+    if str(man.get("persons_file", "")).endswith(".npz"):
+        d = np.load(os.path.join(store, man["persons_file"]))
+        off, blob = d["offsets"].tolist(), d["bytes"]
+        return [bytes(blob[off[i]:off[i+1]]).decode("utf-8") for i in range(len(off) - 1)]
     if man.get("format", 1) >= 2:
         names = []
         with open(os.path.join(store, man.get("persons_file", "persons.tsv")), encoding="utf-8") as f:
@@ -572,12 +692,146 @@ def add_attribute(store, attr):
                 "rebuilt": True, "summary": summary}
 
 
+def _read_fact_rows(csv_path):
+    """Parse wikidata-format or generic triples CSV into (name, attr, value_str) rows."""
+    rows = list(csv.DictReader(open(csv_path, encoding="utf-8-sig")))
+    if not rows:
+        raise ValueError(f"{csv_path}: no data rows")
+    fields = set(rows[0].keys())
+    out = []
+    if "personLabel" in fields:
+        for r in rows:
+            nm = r["personLabel"]
+            if r.get("birthPlaceLabel"): out.append((nm, "birthplace", r["birthPlaceLabel"]))
+            if r.get("employerLabel"): out.append((nm, "employer", r["employerLabel"]))
+            d = r.get("dob") or ""
+            if d[:1].isdigit(): out.append((nm, "dob", d[:4]))
+    elif {"entity", "attribute", "value"} <= fields:
+        for r in rows:
+            out.append((r["entity"], r["attribute"], r["value"]))
+    else:
+        raise ValueError(f"{csv_path}: unrecognised format; expected wikidata_people columns "
+                         f"(person,personLabel,...) or generic (entity,attribute,value); got {sorted(fields)}")
+    return out
+
+
+def merge_csv(store, csv_path, source=None):
+    """Bulk-merge facts into an existing store in one locked pass.
+
+    New entities/attributes are appended without recompiling when bit
+    capacity allows; if capacity is exceeded the store is rebuilt once
+    (temporal history resets, reported in the result). Existing facts are
+    overwritten last-wins and counted. One provenance event per merged fact.
+    """
+    rows = _read_fact_rows(csv_path)
+    with _store_lock(store):
+        man, lat = load_store(store, writable=True)
+        names = _store_names(store, man)
+        name_to_idx = {}
+        for i, n in enumerate(names):
+            name_to_idx.setdefault(normalize(n), i)
+        new_entities, new_attrs = [], []
+        for nm, a, _v in rows:
+            if normalize(nm) not in name_to_idx and nm not in new_entities:
+                new_entities.append(nm)
+            if a.lower() not in [x.lower() for x in man["attrs"]] and a not in new_attrs \
+                    and a.lower() not in [x.lower() for x in new_attrs]:
+                new_attrs.append(a)
+        final_n = len(names) + len(new_entities)
+        final_attrs = list(man["attrs"]) + new_attrs
+        if final_n > (1 << int(man["ent_bits"])) or len(final_attrs) > (1 << int(man["attr_bits"])):
+            people = {}
+            for idx, name in enumerate(names):
+                e = {"name": name}
+                for a in man["attrs"]:
+                    v = do_lookup(man, lat, idx, a)
+                    if v is not None: e[a] = {v}
+                people[f"e{idx}"] = e
+            name_key = {}
+            for k, e in people.items():
+                name_key.setdefault(normalize(e["name"]), k)
+            overwritten = 0
+            for nm, a, v in rows:
+                nk = normalize(nm)
+                k = name_key.get(nk)
+                if k is None:
+                    k = f"m:{nk}"; name_key[nk] = k
+                    people[k] = {"name": nm}
+                e = people[k]
+                if a in e and e[a] and str(next(iter(e[a]))) != str(v):
+                    overwritten += 1
+                e[a] = {v}
+            summary = _build_store(people, final_attrs, store, None, source_csv=man.get("source_csv"))
+            _append_provenance(store, {"ts": _now_iso(), "op": "merge", "source": source or csv_path,
+                                       "facts": len(rows), "rebuilt": True})
+            for nm, a, v in rows:
+                _append_provenance(store, {"ts": _now_iso(), "op": "merge", "source": source or csv_path,
+                                           "entity": nm, "attribute": a, "value": v, "root_index": 0})
+            _invalidate_cache(store)
+            return {"merged": True, "facts": len(rows), "new_entities": new_entities,
+                    "new_attributes": new_attrs, "overwritten": overwritten, "rebuilt": True, "summary": summary}
+        # append path: extend schema in memory, apply updates on the loaded lattice
+        for a in new_attrs:
+            man["attrs"].append(a); man["vocab"][a] = []
+        for nm in new_entities:
+            name_to_idx[normalize(nm)] = len(names); names.append(nm)
+        amb = _load_ambiguous(store)
+        events, overwritten = [], 0
+        if "roots" not in man or not man["roots"]:
+            man["roots"] = [lat.root]
+        for nm, a, v in rows:
+            ent = name_to_idx[normalize(nm)]
+            canon = _canonical_attr(man, a)
+            ai = man["attrs"].index(canon)
+            key = (ai << man["ent_bits"]) | int(ent)
+            old = do_lookup(man, lat, ent, canon)
+            if old is not None and str(old) != str(v):
+                overwritten += 1
+            if canon == "dob":
+                code = int(v)
+            else:
+                vocab = man["vocab"][canon]
+                if v in vocab: code = vocab.index(v)
+                else: code = len(vocab); vocab.append(v)
+            lat.root = lat.update(lat.root, key, int(code))
+            amb.discard(key)
+            events.append({"entity": nm, "attribute": canon, "value": v, "previous_value": old})
+        man["roots"].append(lat.root)
+        man["nodes"] = lat.n_nodes
+        man["n_persons"] = len(names)
+        man["n_facts"] = int(man.get("n_facts", 0)) + sum(1 for ev in events if ev["previous_value"] is None)
+        lat.save(os.path.join(store, man.get("lattice_file", "lattice.npz")))
+        if man.get("format", 1) >= 2:
+            _write_linker_files(store, names)
+        else:
+            man["persons"] = names
+        np.save(os.path.join(store, "ambiguous.npy.tmp.npy"), np.array(sorted(amb), dtype=np.uint64))
+        os.replace(os.path.join(store, "ambiguous.npy.tmp.npy"), os.path.join(store, "ambiguous.npy"))
+        _write_manifest(store, man)
+        root_index = len(man["roots"]) - 1
+        for ev in events:
+            _append_provenance(store, {"ts": _now_iso(), "op": "merge", "source": source or csv_path,
+                                       "entity": ev["entity"], "attribute": ev["attribute"],
+                                       "value": ev["value"], "previous_value": ev["previous_value"],
+                                       "root_index": root_index})
+        _invalidate_cache(store)
+        return {"merged": True, "facts": len(rows), "new_entities": new_entities,
+                "new_attributes": new_attrs, "overwritten": overwritten, "rebuilt": False,
+                "root_index": root_index}
+
+
 def store_stats(store):
-    man, lat = load_store(store)
+    entry = _cached_entry(store)
+    man, lat = entry["man"], entry["lat"]
+    total_b = _store_total_bytes(store)
     return {"store": store, "persons": man.get("n_persons", len(man.get("persons", []))),
             "format": man.get("format", 1), "facts": man["n_facts"],
             "attrs": man["attrs"], "depth": man["depth"], "nodes": lat.n_nodes,
-            "bytes_per_fact": man["bytes_per_fact"], "ambiguous_facts": man["ambiguous_facts"],
+            "bytes_per_fact": man["bytes_per_fact"],
+            "lattice_bytes": lat.storage_bytes(),
+            "store_bytes_total": total_b,
+            "total_bytes_per_fact": round(total_b / max(1, int(man["n_facts"])), 2),
+            "ambiguous_facts": man["ambiguous_facts"],
             "roots": len(man.get("roots", [])), "source_csv": man.get("source_csv")}
 
 
