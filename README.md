@@ -38,6 +38,7 @@ Bring your own facts — a CSV of triples, or simple prose:
 ```bash
 ./loom ingest --csv myfacts.csv --store ./mystore            # entity,attribute,value (header optional)
 ./loom ingest-text --text notes.txt --store ./docstore       # "X was born in Y." style lines
+./loom ingest-text --text notes.txt --store ./docstore --resolve-pronouns   # he/she/they/it -> the prior subject
 ./loom query --store ./mystore --entity "Ada Lovelace" --attr employer
 ./loom query --store ./mystore --entity "Ada Lovelace"                 # every fact stored for her
 ./loom query --store ./mystore --attr employer --value Google          # reverse: who works at Google
@@ -84,14 +85,20 @@ Prose ingest writes one attribute name for each relation. Keep new patterns in t
 | `X is a Y` / `X is an Y` | `occupation` (X) | Y |
 | `X was founded in 1998` | `founded` (X) | year |
 | `X is headquartered in Y` | `headquarters` (X) | Y |
+| `The CEO of Y is X` (also CTO/CFO/founder/president/director/head) | the role, lowercased (`ceo`) on Y | X |
+| `X stands / sits / lies in Y` / `X is based in Y` | `country` (X) when Y is a known country, else `located_in` (X) | Y |
+| `X, in Y, ...` (a parenthetical place) | `country`/`located_in` (X) | Y |
 
 A location sentence never claims `country` unless the value is a known country name.
-`X is in Paris` is `located_in`; `X is in England` is `country`.
+`X is in Paris` is `located_in`; `X is in England` is `country`. When the value is
+a known country both facts are stored — the place and the country — so
+`Lyon, Nice and Marseille are located in France` answers `located_in` and
+`country` (round 11).
 
 Every line that produces no fact is reported in `extract.unmatched_lines` with a
 `reason`: `no-pattern` (no template matched, so use CSV triples), `question`, `negated`,
 `hedged`, `pronoun` or `bad-triple`. The summary counts them: `questions`, `negations`,
-`hedged`, `pronouns`, and `skipped_nonfacts`.
+`hedged`, `pronouns`, `coref`, and `skipped_nonfacts`.
 
 Three kinds of line never become a fact:
 
@@ -106,6 +113,45 @@ Three kinds of line never become a fact:
 - **A pronoun subject.** `She worked for Microsoft` names no entity, so it is skipped
   with `reason: "pronoun"` and counted in `pronouns`; resolving it is the caller's job.
   A pronoun inside a real name still works: `Sheila worked for Microsoft` is stored.
+
+### Harder sentences (round 11)
+
+| Sentence | Facts |
+|---|---|
+| `Lyon, Nice and Marseille are located in France.` | one fact per entity — a subject list expands |
+| `The CEO of Airbus is Guillaume Faury.` | `Airbus.ceo = Guillaume Faury` |
+| `Acme Corp has been headquartered in Berlin since 1994.` | `headquarters = Berlin` — the `since` tail is dropped |
+| `The Louvre, in Paris, holds the Mona Lisa.` | `located_in = Paris` from the parenthetical clause |
+| `Alan Turing was born in London and died in Wilmslow.` | `birthplace = London` **and** `deathplace = Wilmslow` |
+| `The Eiffel Tower stands in Paris.` | `located_in = Paris` (also sits / lies / is based in) |
+| `Nice has a population of 342,669.` | `population = 342669` — a thousands comma is removed |
+| `Albert Einstein worked at Princeton University from 1933.` | `employer = Princeton University` — the `from` tail is dropped |
+
+Only a value that is nothing but digits and separators is normalised, so a name or
+a place is never changed. A second clause after `and` keeps the subject of the
+first only when it starts with a verb, so a list of names is never split.
+
+### Pronoun resolution (opt-in)
+
+By default a pronoun subject stores nothing. `--resolve-pronouns` turns on a
+small, careful rule:
+
+```bash
+./loom ingest-text --text notes.txt --store ./docstore --resolve-pronouns
+```
+
+When a sentence starts with he, she, they or it, and the sentence before it in the
+**same paragraph** has exactly one subject with a stored fact, the new fact is
+attached to that subject: `Ada Lovelace was born in London. She worked for Charles
+Babbage.` stores `Ada Lovelace.employer = Charles Babbage`. The fact is counted in
+`extract.coref`, and its provenance carries `op: "coref"` with `antecedent` naming
+the subject it came from.
+
+Nothing is guessed: a paragraph break (a blank line) or two or more possible
+subjects means the line is skipped and counted in `pronouns` as before, and a
+hedged line still wins (a hedged `She ...` line stores nothing even with the flag
+on). The same flag is `resolve_pronouns` on the MCP `loom_ingest_text` tool and a
+checkbox in the web UI.
 
 ## Attribute aliases
 
@@ -269,7 +315,7 @@ it binds localhost only.
 
 ## Use it from your LLM client (MCP)
 
-LOOM ships a dependency-free [MCP](https://modelcontextprotocol.io) server over stdio, so any MCP-capable client (Claude Desktop, OpenCode, …) gets typed tools: `loom_ingest_csv`, `loom_ingest_text`, `loom_query` (entity + attribute, entity alone, or attribute + value), `loom_who` (reverse lookup: every entity holding a value), `loom_query_text`, `loom_query_texts`, `loom_update`, `loom_update_batch` (many updates in one call: `rows` or a CSV, same counts as the CLI), `loom_alias`, `loom_aliases`, `loom_explain`, `loom_stats`, `loom_list_stores`.
+LOOM ships a dependency-free [MCP](https://modelcontextprotocol.io) server over stdio, so any MCP-capable client (Claude Desktop, OpenCode, …) gets typed tools: `loom_ingest_csv`, `loom_ingest_text` (with `resolve_pronouns`), `loom_query` (entity + attribute, entity alone, or attribute + value), `loom_who` (reverse lookup: every entity holding a value), `loom_query_text`, `loom_query_texts`, `loom_update`, `loom_update_batch` (many updates in one call: `rows` or a CSV, same counts as the CLI), `loom_alias`, `loom_aliases`, `loom_explain`, `loom_stats`, `loom_list_stores`.
 
 ```bash
 ./loom mcp    # stdio server; stdout is protocol-only, logs go to stderr
