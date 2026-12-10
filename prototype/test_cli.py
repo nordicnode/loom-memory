@@ -63,7 +63,9 @@ with open(doc2, "w") as f:
 rc, out = run("ingest-text", "--text", doc2, "--store", os.path.join(tmp, "docstore2"))
 check("ingest-text Lyon population clean", rc == 0 and out.get("extract", {}).get("matched") == 1)
 row = list(csv.DictReader(open(os.path.join(tmp, "docstore2_extracted.csv"))))
-check("entity is Lyon not The", row and row[0]["entity"] == "Lyon" and row[0]["value"] == "520,000")
+# round 11: a thousands comma is punctuation, so every number is normalised
+# ("342,669" -> "342669") for every population form, not just one
+check("entity is Lyon not The", row and row[0]["entity"] == "Lyon" and row[0]["value"] == "520000")
 # v2-store merge regression (external review): append-path merge into a
 # format-2 store must migrate the manifest, not silently lose new entities
 v2store = os.path.join(tmp, "v2store")
