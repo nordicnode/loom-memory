@@ -16,6 +16,7 @@ from loom_schema import is_hedged, is_pronoun_subject
 _DATE_VALUE = (r"(?:\d{1,2}\s+[A-Za-z]+\s+\d{3,4}|[A-Za-z]+\s+\d{3,4}"
                r"|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}/\d{3,4}" + ")")
 
+
 TEXT_PATTERNS = [
     # --- companies / organisations / places ---
     (r"(?P<e>.+?) (?:was |is )?founded in (?P<v>\d{4})$", "founded"),
@@ -63,8 +64,6 @@ TEXT_PATTERNS = [
     (r"(?P<e>.+?) (?:is|was|are|were) in (?P<v>[^.]+)$", "is_in"),
     (r"(?P<e>.+?) is an? (?P<v>[^.]+)$", "occupation"),
 ]
-
-from loom_countries import COUNTRY_NAMES, _is_country  # noqa: F401
 
 
 _HONORIFICS = {"dr", "mr", "mrs", "ms", "prof", "professor", "sir", "dame", "rev"}
