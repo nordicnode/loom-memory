@@ -45,6 +45,16 @@ Bring your own facts — a CSV of triples, or simple prose:
 ./loom add-attribute --store ./mystore --attribute dob
 ```
 
+Prose beyond the built-in patterns uses the optional local extractor
+(GLiNER2, CPU): `pip install "loom-memory[extract]"`, then
+`./loom ingest-text --text notes.txt --store ./docstore --extractor local`.
+Every candidate from any extractor passes the gate in
+[`docs/PARSING.md`](docs/PARSING.md) — its quote must be literal source
+text — and a contradicting proven value is never overwritten, just
+flagged `multi_valued`. Pipeline users can also feed their own
+candidates: `./loom ingest-triples --text notes.txt --candidates
+candidates.json --store ./docstore`.
+
 Dependencies: Python 3.10+ with numpy. The C engine and GPU kernels are optional extras (see below).
 
 ## Web UI
@@ -54,16 +64,18 @@ Dependencies: Python 3.10+ with numpy. The C engine and GPU kernels are optional
 ```
 
 The single-page UI (no dependencies, stdlib server) is deliberately minimal:
-one library path, one question box, one “add facts” box (paste prose or CSV,
-or upload a file — prose extraction is pattern-based and reports unmatched
-lines). Answers show the exact value or an honest abstention. Fact
-management (update/delete/temporal roots) lives in the CLI and MCP tools.
+one library path, one question box, one “add facts” box (paste prose or CSV —
+headered or headerless triples — or upload a file; prose extraction is
+pattern-based and reports unmatched lines). “Add facts” **merges** into the
+existing library rather than replacing it. Answers show the exact value or an
+honest abstention. Fact management (update/delete/temporal roots) lives in
+the CLI and MCP tools.
 Paths are confined to `LOOM_UI_ROOT` (default: repo + system temp dir);
 it binds localhost only.
 
 ## Use it from your LLM client (MCP)
 
-LOOM ships a dependency-free [MCP](https://modelcontextprotocol.io) server over stdio, so any MCP-capable client (Claude Desktop, OpenCode, …) gets typed tools: `loom_ingest_csv`, `loom_ingest_text`, `loom_query`, `loom_query_text`, `loom_update`, `loom_stats`, `loom_list_stores`.
+LOOM ships a dependency-free [MCP](https://modelcontextprotocol.io) server over stdio, so any MCP-capable client (Claude Desktop, OpenCode, …) gets typed tools mirroring the CLI: `loom_ingest_csv`, `loom_ingest_text`, `loom_ingest_triples` (gate-validated candidates), `loom_query`, `loom_query_text`, `loom_update`, `loom_delete`, `loom_explain`, `loom_extractors`, `loom_merge`, `loom_add_entity`, `loom_add_attribute`, `loom_stats`, `loom_list_stores`.
 
 ```bash
 ./loom mcp    # stdio server; stdout is protocol-only, logs go to stderr
@@ -105,7 +117,7 @@ Measured on this repo’s benchmarks (details + caveats in [`results/RESULTS.md`
 | Real-world accuracy | Wikidata people: **92.8%** end-to-end, **99.96%** precision on answered questions (BM25 baseline: 41%) |
 | Temporal queries | as-of snapshots **100%** vs 16% for a latest-only store |
 | Updates | ~depth new nodes per changed fact; every old version stays queryable |
-| Total store size (incl. names + linker) | ~89 B/fact at 290k facts (200k people, binary linker); lattice alone is 6.9 B/fact — `loom stats` reports both |
+| Total store size (incl. names + linker) | 103 B/fact at 290k facts (200k people, binary linker, measured fresh build); lattice alone is 6.9 B/fact — `loom stats` reports both |
 
 Honest limits: a plain hash map is still faster for single CPU point lookups (LOOM wins on size, batching, and versioning); GPU timings exclude data transfer and the LLM; the embedding baseline in our tests is a weak hashed-token encoder, not a production model. LOOM complements semantic/vector search — it replaces the *exact-fact* layer, it doesn’t do fuzzy document discovery. CLI invocations cost ~0.2 s of process startup regardless of lookup speed (nanoseconds are the in-process lattice walk, not shells). Sparse stores are exact: missing facts return `missing-fact` abstentions, never a neighbour’s value. Small or very sparse stores carry higher per-fact overhead (~18–20 B/fact on toy stores vs 3.3 B/fact at 10M facts) — lattice structure dominates until scale.
 
@@ -121,9 +133,10 @@ Honest limits: a plain hash map is still faster for single CPU point lookups (LO
 
 | Path | What |
 |---|---|
-| `prototype/` | Python lattice/MPHF library, linker, CLI (`./loom`), MCP server, evaluations |
+| `prototype/` | Python lattice/MPHF library, linker, prose/gate/extractors, CLI (`./loom`), MCP server, evaluations |
 | `core/` | C engine (CPU benchmarks to 10M facts), C library bindings, GPU kernels + host |
 | `data/` | Real Wikidata samples used for evaluation (CC0; provenance in `data/DATA.md`) |
+| `docs/` | [`CLI.md`](docs/CLI.md) command reference · [`ARCHITECTURE.md`](docs/ARCHITECTURE.md) module/store/concurrency map · [`PARSING.md`](docs/PARSING.md) prose→facts pipeline and gate |
 | `results/` | Raw benchmark logs + [`RESULTS.md`](results/RESULTS.md) |
 | `DESIGN.md` | Full system design: principles, novelty claims, roadmap, falsifiers |
 | `research/` | Primary-source survey + abstract-theory dossier (tensor networks, QRAM, MDL, sheaves…) |
