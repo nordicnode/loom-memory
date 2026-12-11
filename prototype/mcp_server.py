@@ -7,10 +7,14 @@ stdout is reserved exclusively for protocol messages; logs go to stderr.
 
 Tools (all paths are filesystem paths on the machine running this server):
   loom_ingest_csv    compile a CSV (wikidata_people format or entity,attribute,value) into a store
-  loom_ingest_text   extract simple prose facts, then ingest
+  loom_ingest_text   extract simple prose facts, then ingest (grammar, or local GLiNER2)
+  loom_ingest_triples gate-validated ingest of extractor candidates against source text
   loom_query         exact entity+attribute lookup in a store
   loom_query_text    natural-question lookup (linker + lattice)
   loom_update        persistent single-fact update (path-copying)
+  loom_delete         delete a fact (tombstone; old roots still answer)
+  loom_explain       version history (provenance) for one fact
+  loom_extractors    list registered extractors (installed/default/hints)
   loom_stats         describe a store
   loom_list_stores   list stores under a root directory
 
@@ -55,6 +59,35 @@ def _schema(properties, required):
     return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
 
 
+def _threshold(a):
+    t = a.get("threshold")
+    return 0.5 if t is None else t
+
+
+def _ingest_text_tool(a):
+    text_path = check_path(a["text_path"], "text_path")
+    store = check_path(a["store_path"], "store_path")
+    extractor = a.get("extractor") or "grammar"
+    if extractor == "grammar":
+        return loom_core.ingest_text(text_path, store)
+    import loom_extract
+    with open(text_path, encoding="utf-8-sig") as f:
+        text = f.read()
+    candidates = loom_extract.get_extractor(extractor, threshold=_threshold(a)).extract(text)
+    return loom_core.ingest_triples(store, text=text, candidates=candidates,
+                                    extractor=extractor, threshold=_threshold(a))
+
+
+def _ingest_triples_tool(a):
+    store = check_path(a["store_path"], "store_path")
+    with open(check_path(a["text_path"], "text_path"), encoding="utf-8-sig") as f:
+        text = f.read()
+    return loom_core.ingest_triples(
+        store, text=text, candidates=a["candidates"],
+        extractor=a.get("extractor") or "grammar", threshold=_threshold(a),
+        source=a.get("source"))
+
+
 def _str(extra=None):
     d = {"type": "string"}
     if extra: d.update(extra)
@@ -75,10 +108,27 @@ TOOLS = {
     "loom_ingest_text": (
         "Extract facts from simple prose lines (born in / works at / employed by / "
         "possessive-is / is-a patterns, or 'entity | attribute | value' lines), "
-        "then ingest them into a new store. Unmatched lines are counted, not guessed.",
-        _schema({"text_path": _str(), "store_path": _str()}, ["text_path", "store_path"]),
-        lambda a: loom_core.ingest_text(
-            check_path(a["text_path"], "text_path"), check_path(a["store_path"], "store_path")),
+        "then ingest them into a new store. Unmatched lines are counted, not guessed. "
+        "With extractor='local' (GLiNER2, optional extra), candidates go through "
+        "the gate and merge into an existing store without overwriting proven facts.",
+        _schema({"text_path": _str(), "store_path": _str(),
+                 "extractor": _str({"description": "'grammar' (default) or 'local'"}),
+                 "threshold": {"type": "number", "description": "minimum candidate confidence for non-grammar extractors"}},
+                ["text_path", "store_path"]),
+        _ingest_text_tool,
+    ),
+    "loom_ingest_triples": (
+        "Gate-validated ingest: store extractor candidates only when each "
+        "candidate's quote is verbatim source text containing the entity "
+        "and value. Accepted facts never overwrite a different stored "
+        "value (conflicts are recorded and mark the fact multi_valued). "
+        "Candidates are objects {entity, attribute, value, quote, confidence}.",
+        _schema({"store_path": _str(), "text_path": _str(),
+                 "candidates": {"type": "array", "items": {"type": "object"}},
+                 "extractor": _str({"description": "extractor label recorded in provenance"}),
+                 "threshold": {"type": "number"},
+                 "source": _str()}, ["store_path", "text_path", "candidates"]),
+        _ingest_triples_tool,
     ),
     "loom_query": (
         "Exact lookup in a LOOM store: entity name + attribute name. "
@@ -145,6 +195,22 @@ TOOLS = {
         lambda a: loom_core.delete_fact(
             check_path(a["store_path"], "store_path"), a["entity"], a["attribute"]),
     ),
+    "loom_explain": (
+        "Version history for one fact from provenance: every update/delete/"
+        "merge/ingest-triples version oldest-first, including rejected "
+        "conflict values, each with source, confidence and extractor.",
+        _schema({"store_path": _str(), "entity": _str(), "attribute": _str()},
+                ["store_path", "entity", "attribute"]),
+        lambda a: loom_core.explain_fact(
+            check_path(a["store_path"], "store_path"), a["entity"], a["attribute"]),
+    ),
+    "loom_extractors": (
+        "List registered text extractors (grammar installed/default, local "
+        "GLiNER2 when the [extract] extra is installed, llm declared only) "
+        "with install hints.",
+        _schema({}, []),
+        lambda a: __import__("loom_extract").extractors(),
+    ),
     "loom_stats": (
         "Describe a LOOM store: persons, facts, attributes, depth, nodes, bytes/fact.",
         _schema({"store_path": _str()}, ["store_path"]),
@@ -199,7 +265,7 @@ def handle(msg):
         try:
             result = fn(args)
             is_error = False
-        except (ValueError, FileNotFoundError, PermissionError) as e:
+        except (ValueError, FileNotFoundError, PermissionError, RuntimeError) as e:
             result = {"error": str(e)}
             is_error = True
         return {"jsonrpc": "2.0", "id": mid, "result": {

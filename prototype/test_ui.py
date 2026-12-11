@@ -47,6 +47,22 @@ check("ingest-text via UI api", status == 200 and out.get("extract", {}).get("ma
 status, body = req("POST", "/api/query", {"store": os.path.join(tmp, "docs"), "entity": "Alan Turing", "attribute": "employer"})
 check("exact query after text ingest", json.loads(body).get("value") == "Bletchley Park")
 
+# adding facts to an existing library must merge, not replace it
+status, body = req("POST", "/api/ingest-text", {"store": store,
+    "text": "Alan Turing was born in London.\n"})
+check("ingest-text into existing store merges", status == 200 and json.loads(body).get("merged") is True)
+status, body = req("POST", "/api/query-text", {"store": store, "question": "Where was Marie Curie born?"})
+check("pre-existing fact survives UI add-facts merge", json.loads(body).get("value") == "Warsaw")
+status, body = req("POST", "/api/query", {"store": store, "entity": "Alan Turing", "attribute": "birthplace"})
+check("merged-in fact queryable", json.loads(body).get("value") == "London")
+
+# headerless triple CSV (the UI placeholder example format)
+hl_store = os.path.join(tmp, "hlstore")
+status, body = req("POST", "/api/ingest-csv", {"store": hl_store, "csv_text": "Paris,capital,France\nLyon,capital,France\n"})
+check("headerless csv via UI api", status == 200 and json.loads(body).get("facts") == 2)
+status, body = req("POST", "/api/query", {"store": hl_store, "entity": "Paris", "attribute": "capital"})
+check("headerless csv fact queryable", json.loads(body).get("value") == "France")
+
 status, body = req("POST", "/api/update", {"store": store, "entity": "Marie Curie", "attribute": "employer", "value": "Paris University"})
 check("update via UI api", json.loads(body).get("updated") is True)
 status, body = req("POST", "/api/delete", {"store": store, "entity": "Marie Curie", "attribute": "employer"})
@@ -55,6 +71,8 @@ status, body = req("POST", "/api/query", {"store": store, "entity": "Marie Curie
 check("deleted fact abstains missing-fact", json.loads(body).get("how") == "missing-fact")
 
 status, body = req("GET", "/api/stats?store=" + store)
+# 3 original Marie Curie facts + 1 merged Alan Turing fact - 1 deleted
+# employer tombstone (n_facts tracks live facts)
 check("stats endpoint", status == 200 and json.loads(body).get("facts") == 3)
 
 status, body = req("POST", "/api/query-text", {"store": "/etc", "question": "x"})

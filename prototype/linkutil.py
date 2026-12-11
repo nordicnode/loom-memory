@@ -191,19 +191,23 @@ def parse_attr_for(q, attrs):
     def uniq(pred):
         hits = [i for i, a in enumerate(attrs) if pred(a)]
         return hits[0] if len(hits) == 1 else -1
+    # Intent predicates match on the lowercased attribute name as a
+    # substring, NOT on CamelCase tokens: stores canonicalise attributes
+    # to lowercase ("birthYear" -> "birthyear"), where _attr_tokens
+    # yields ["birthyear"] and token-equality predicates never fire.
     # intent rules are authoritative: if the intended attribute is not in
     # the store, abstain (-1) instead of substituting another attribute.
     if qtoks & {"die", "died", "death", "dead", "passed"}:
-        return uniq(lambda a: "death" in _attr_tokens(a) or "die" in a.lower())
+        return uniq(lambda a: "death" in a.lower() or "die" in _attr_tokens(a) or "died" in _attr_tokens(a))
     if "born" in qtoks:
         if qtoks & {"when", "year", "date"}:
-            return uniq(lambda a: a.lower() == "dob" or ("birth" in _attr_tokens(a) and "year" in _attr_tokens(a)))
+            return uniq(lambda a: a.lower() == "dob" or ("birth" in a.lower() and "year" in a.lower()))
         if "where" in qtoks:
-            return uniq(lambda a: "birthplace" in _attr_tokens(a) or a.lower() == "birthplace")
+            return uniq(lambda a: "birthplace" in a.lower())
     if "how many" in ql:
-        return uniq(lambda a: "population" in _attr_tokens(a) or a.lower() == "population")
+        return uniq(lambda a: "population" in a.lower())
     if qtoks & {"living", "profession", "occupation"} or "for a living" in ql:
-        return uniq(lambda a: bool(set(_attr_tokens(a)) & {"profession", "occupation", "primaryprofession"}))
+        return uniq(lambda a: "profession" in a.lower() or "occupation" in a.lower())
     # scoring fallback: distinctive attr tokens (shared tokens like 'year' score 0)
     all_toks = [set(_attr_tokens(a)) for a in attrs]
     scores = []

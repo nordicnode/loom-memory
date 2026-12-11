@@ -126,4 +126,21 @@ check("sparse: present values intact", slat.get_one((0<<2)|0) == 1815 and slat.g
 check("sparse: all absent slots -1", all(slat.get_one((a<<2)|e) == -1 for a in range(2) for e in range(4)
       if ((a<<2)|e) not in set(skeys.tolist())))
 
+# regression: attr canonicalisation (birthYear -> birthyear) must not break
+# intent-based attribute parsing (token-equality predicates on CamelCase
+# tokens silently stopped firing for canonical lowercase attributes)
+from linkutil import parse_attr_for
+import loom_core as _lc
+for attrs in (["birthyear", "deathyear", "primaryprofession"],
+              ["birthYear", "deathYear", "primaryProfession"]):
+    check(f"parse_attr_for born canonical {attrs[0]}", parse_attr_for("When was Ada Lovelace born?", attrs) == 0)
+    check(f"parse_attr_for die canonical {attrs[0]}", parse_attr_for("When did Ada Lovelace die?", attrs) == 1)
+    check(f"parse_attr_for profession canonical {attrs[0]}", parse_attr_for("What is Ada Lovelace's primary profession?", attrs) == 2)
+
+# regression: ISO negative/large years parse by full digit run, not s[:4]
+check("parse_year BC ISO", _lc._parse_year("-0044-03-15T00:00:00Z") == -44)
+check("parse_year 5-digit ISO", _lc._parse_year("10000-01-01") == 10000)
+check("parse_year plain negative", _lc._parse_year("-44") == -44)
+check("parse_year common ISO", _lc._parse_year("1815-12-10T00:00:00Z") == 1815)
+
 print("ALL TESTS PASSED")

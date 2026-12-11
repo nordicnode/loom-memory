@@ -18,6 +18,7 @@ test:
 	python3 prototype/fuzz_test.py
 	python3 prototype/test_oracle.py
 	python3 prototype/test_ui.py
+	python3 prototype/test_gate.py
 
 test-all: test lib
 	python3 prototype/temporal_test.py

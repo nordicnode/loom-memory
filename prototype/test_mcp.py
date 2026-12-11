@@ -51,7 +51,7 @@ r = c.call("ping")
 check("ping", r["result"] == {})
 r = c.call("tools/list")
 names = [t["name"] for t in r["result"]["tools"]]
-check("tools/list has 11 loom tools", len(names) == 11 and "loom_query_text" in names and "loom_merge" in names and "loom_add_entity" in names)
+check("tools/list has 14 loom tools", len(names) == 14 and "loom_query_text" in names and "loom_merge" in names and "loom_add_entity" in names and "loom_ingest_triples" in names and "loom_explain" in names and "loom_extractors" in names)
 qt = [t for t in r["result"]["tools"] if t["name"] == "loom_query_text"][0]
 check("query_text schema requires store+question", qt["inputSchema"]["required"] == ["store_path", "question"])
 
@@ -82,6 +82,24 @@ r = c.tool("loom_stats", {"store_path": store})
 check("stats via mcp", r["result"]["structuredContent"].get("facts") == 3)
 r = c.tool("loom_list_stores", {"root": tmp})
 check("list_stores finds store", any(s["path"] == store for s in r["result"]["structuredContent"]["stores"]))
+r = c.tool("loom_extractors", {})
+regs = {e["name"]: e for e in r["result"]["structuredContent"]}
+check("extractors tool lists registry", set(regs) == {"grammar", "local", "llm"} and regs["grammar"]["default"] is True)
+src_text = os.path.join(tmp, "src.txt")
+open(src_text, "w").write("Grace Hopper works at US Navy.\n")
+r = c.tool("loom_ingest_triples", {"store_path": store, "text_path": src_text,
+    "candidates": [{"entity": "Grace Hopper", "attribute": "employer", "value": "US Navy",
+                    "quote": "Grace Hopper works at US Navy.", "confidence": 0.9},
+                   {"entity": "Grace Hopper", "attribute": "employer", "value": "Paris",
+                    "quote": "Grace Hopper was born in Paris.", "confidence": 0.9}],
+    "extractor": "grammar"})
+sc = r["result"]["structuredContent"]
+check("ingest_triples via mcp stores 1 rejects 1", sc.get("stored") == 1 and len(sc.get("rejected", [])) == 1 and sc["rejected"][0]["reason"] == "quote-not-in-text")
+r = c.tool("loom_query", {"store_path": store, "entity": "Grace Hopper", "attribute": "employer"})
+check("gated fact queryable via mcp", r["result"]["structuredContent"].get("value") == "US Navy")
+r = c.tool("loom_explain", {"store_path": store, "entity": "Grace Hopper", "attribute": "employer"})
+vs = r["result"]["structuredContent"].get("versions", [])
+check("explain via mcp shows stored version", len(vs) >= 1 and vs[0]["value"] == "US Navy" and vs[0]["extractor"] == "grammar")
 r = c.tool("loom_query", {"store_path": store, "entity": "Nobody", "attribute": "capital"})
 check("abstention is a successful tool result", r["result"]["structuredContent"].get("answered") is False and not r["result"]["isError"])
 r = c.call("tools/call", {"name": "loom_nope", "arguments": {}})

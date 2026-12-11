@@ -12,6 +12,10 @@ Examples:
   ./loom stores --root /tmp/opencode
   ./loom mcp            # run the MCP server on stdio
   ./loom bench --quick
+  ./loom bench-docs --quick
+  ./loom extractors
+  ./loom ingest-triples --text FILE --candidates candidates.json --store /tmp/opencode/store
+  ./loom explain --store /tmp/opencode/store --entity "Ada Lovelace" --attr employer
   ./loom test
 All commands print a single JSON object (or array for demo) to stdout.
 Input/usage errors print {"error": "..."} and exit 2. Abstentions are
@@ -44,7 +48,65 @@ def cmd_ingest(args):
 
 
 def cmd_ingest_text(args):
-    return emit(loom_core.ingest_text(args.text, args.store), args.pretty)
+    extractor = getattr(args, "extractor", "grammar") or "grammar"
+    threshold = getattr(args, "threshold", 0.5)
+    if threshold is None:
+        threshold = 0.5
+    if extractor != "grammar":
+        import loom_extract
+        with open(args.text, encoding="utf-8-sig") as f:
+            text = f.read()
+        candidates = loom_extract.get_extractor(extractor, threshold=threshold).extract(text)
+        return emit(loom_core.ingest_triples(args.store, text=text, candidates=candidates,
+                                             extractor=extractor, threshold=threshold), args.pretty)
+    result = loom_core.ingest_text(args.text, args.store)
+    result["extractor"] = "grammar"
+    return emit(result, args.pretty)
+
+
+def cmd_extractors(args):
+    import loom_extract
+    return emit(loom_extract.extractors(), args.pretty)
+
+
+def cmd_ingest_triples(args):
+    with open(args.text, encoding="utf-8-sig") as f:
+        text = f.read()
+    with open(args.candidates, encoding="utf-8-sig") as f:
+        data = json.load(f)
+    if isinstance(data, dict):
+        candidates = data.get("candidates")
+        if candidates is None:
+            raise ValueError('candidates file must be a JSON list or {"candidates": [...]}')
+    elif isinstance(data, list):
+        candidates = data
+    else:
+        raise ValueError('candidates file must be a JSON list or {"candidates": [...]}')
+    if not isinstance(candidates, list):
+        raise ValueError("candidates must be a list")
+    extractor = getattr(args, "extractor", "grammar") or "grammar"
+    threshold = getattr(args, "threshold", 0.5)
+    if threshold is None:
+        threshold = 0.5
+    return emit(loom_core.ingest_triples(args.store, text=text, candidates=candidates,
+                                         extractor=extractor, threshold=threshold,
+                                         source=getattr(args, "source", None)), args.pretty)
+
+
+def cmd_explain(args):
+    return emit(loom_core.explain_fact(args.store, args.entity, args.attr), args.pretty)
+
+
+def cmd_bench_docs(args):
+    _repo_script("bench_docs.py")
+    import bench_docs
+    result = bench_docs.run_bench_docs(
+        quick=args.quick, extractor=getattr(args, "extractor", "grammar") or "grammar")
+    if type(result) is int:
+        return result
+    if result is None:
+        return emit({"ok": True, "quick": args.quick}, args.pretty)
+    return emit(result, args.pretty)
 
 
 def cmd_query(args):
@@ -186,7 +248,22 @@ def main(argv=None):
 
     pit = sub.add_parser("ingest-text", help="extract facts from simple prose/triple lines, then ingest")
     pit.add_argument("--text", required=True); pit.add_argument("--store", required=True)
+    pit.add_argument("--extractor", choices=["grammar", "local"], default="grammar",
+                     help="text extractor (grammar = built-in patterns; local = GLiNER2)")
+    pit.add_argument("--threshold", type=float, default=0.5,
+                     help="minimum candidate confidence for non-grammar extractors")
     pit.set_defaults(fn=cmd_ingest_text)
+
+    pitri = sub.add_parser("ingest-triples", help="gate-validated ingest of extractor candidates (text file + candidates JSON)")
+    pitri.add_argument("--text", required=True); pitri.add_argument("--candidates", required=True)
+    pitri.add_argument("--store", required=True)
+    pitri.add_argument("--extractor", default="grammar", help="extractor label recorded in provenance")
+    pitri.add_argument("--threshold", type=float, default=0.5, help="minimum candidate confidence")
+    pitri.add_argument("--source", default=None, help="provenance source label")
+    pitri.set_defaults(fn=cmd_ingest_triples)
+
+    pex = sub.add_parser("extractors", help="list registered extractors (installed/default/install hint)")
+    pex.set_defaults(fn=cmd_extractors)
 
     pq = sub.add_parser("query", help="exact entity+attribute lookup")
     pq.add_argument("--store", required=True); pq.add_argument("--entity", required=True); pq.add_argument("--attr", required=True)
@@ -197,6 +274,10 @@ def main(argv=None):
     pt.add_argument("--store", required=True); pt.add_argument("--question", required=True)
     pt.add_argument("--root", type=int, default=None, help="temporal root index")
     pt.set_defaults(fn=cmd_query_text)
+
+    pe = sub.add_parser("explain", help="version history for one fact")
+    pe.add_argument("--store", required=True); pe.add_argument("--entity", required=True); pe.add_argument("--attr", required=True)
+    pe.set_defaults(fn=cmd_explain)
 
     pu = sub.add_parser("update", help="persistent single-fact update (path-copying)")
     pu.add_argument("--store", required=True); pu.add_argument("--entity", required=True)
@@ -242,6 +323,12 @@ def main(argv=None):
     pb.add_argument("--quick", action="store_true")
     pb.set_defaults(fn=cmd_bench)
 
+    pbd = sub.add_parser("bench-docs", help="run the document-extraction cascade benchmark (--quick for smoke test)")
+    pbd.add_argument("--quick", action="store_true")
+    pbd.add_argument("--extractor", choices=["grammar", "local"], default="grammar",
+                     help="first cascade stage (default grammar)")
+    pbd.set_defaults(fn=cmd_bench_docs)
+
     ptest = sub.add_parser("test", help="run the correctness test suite")
     ptest.set_defaults(fn=cmd_test)
 
@@ -258,7 +345,7 @@ def main(argv=None):
     args = p.parse_args(argv)
     try:
         return args.fn(args)
-    except (ValueError, FileNotFoundError, KeyError) as e:
+    except (ValueError, FileNotFoundError, KeyError, RuntimeError) as e:
         print(json.dumps({"error": str(e)}, ensure_ascii=False))
         return 2
 

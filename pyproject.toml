@@ -13,6 +13,9 @@ authors = [{ name = "nordicnode" }]
 keywords = ["llm", "memory", "retrieval", "mcp", "vector-search-alternative"]
 dependencies = ["numpy"]
 
+[project.optional-dependencies]
+extract = ["gliner2[local]"]
+
 [project.scripts]
 loom = "loom_cli:main"
 
@@ -20,7 +23,7 @@ loom = "loom_cli:main"
 Repository = "https://github.com/nordicnode/loom-memory"
 
 [tool.setuptools]
-py-modules = ["loom", "loom_core", "linkutil", "loom_cli", "mcp_server", "ui_server", "loom_fast"]
+py-modules = ["loom", "loom_core", "linkutil", "loom_cli", "mcp_server", "ui_server", "loom_fast", "loom_gate", "loom_extract", "loom_prose", "loom_store", "loom_build", "loom_query", "loom_write", "loom_ingest", "loom_admin"]
 
 [tool.setuptools.package-dir]
 "" = "prototype"

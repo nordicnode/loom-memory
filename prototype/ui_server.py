@@ -166,7 +166,12 @@ async function addFacts() {
   if (!text.trim()) { setMsg("Paste some facts first.", false); return; }
   if (!store) { setMsg("Type a library path at the top first.", false); return; }
   const isCsv = /^\s*entity\s*,\s*attribute\s*,\s*value/i.test(text)
-             || text.trim().split("\n").every(l => !l.trim() || l.split(",").length >= 3);
+             || text.trim().split("\n").every(l => {
+                  if (!l.trim()) return true;
+                  const cols = l.split(",");
+                  const attr = (cols[1] || "").trim();
+                  return cols.length >= 3 && attr.length > 0 && attr.length <= 40 && !/\s/.test(attr);
+                });
   try {
     const r = isCsv
       ? await api("/api/ingest-csv", {store, csv_text: text})
@@ -211,6 +216,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _body_json(self):
         n = int(self.headers.get("Content-Length") or 0)
+        if n > 10_000_000:
+            raise ValueError("request body too large (max 10 MB)")
         raw = self.rfile.read(n) if n else b"{}"
         return json.loads(raw.decode("utf-8") or "{}")
 
@@ -219,7 +226,9 @@ class Handler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
         try:
             if parsed.path == "/":
-                html = HTML.replace("__DEFAULT_STORE__", self.server.default_store or "")
+                import html as _html
+                html = HTML.replace("__DEFAULT_STORE__",
+                                    _html.escape(self.server.default_store or "", quote=True))
                 self._send(200, html, "text/html; charset=utf-8")
             elif parsed.path == "/api/health":
                 self._json(200, {"ok": True, "roots": ROOTS})
@@ -252,14 +261,20 @@ class Handler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/delete":
                 self._json(200, loom_core.delete_fact(store, body.get("entity", ""), body.get("attribute", "")))
             elif parsed.path == "/api/ingest-text":
-                self._json(200, loom_core.ingest_text_content(body.get("text", ""), store))
+                # "Add facts" to an existing library merges; ingesting as a
+                # fresh store would silently delete everything already there.
+                exists = os.path.exists(os.path.join(store, "manifest.json"))
+                self._json(200, loom_core.ingest_text_content(body.get("text", ""), store, merge=exists))
             elif parsed.path == "/api/ingest-csv":
                 import tempfile
                 fd, tmp = tempfile.mkstemp(suffix=".csv", prefix="loom_ui_")
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
                     f.write(body.get("csv_text", ""))
                 try:
-                    self._json(200, loom_core.ingest_csv(tmp, store))
+                    if os.path.exists(os.path.join(store, "manifest.json")):
+                        self._json(200, loom_core.merge_csv(store, tmp))
+                    else:
+                        self._json(200, loom_core.ingest_csv(tmp, store))
                 finally:
                     os.unlink(tmp)
             else:
