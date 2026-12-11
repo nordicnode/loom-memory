@@ -1,9 +1,9 @@
 {
  "persons": 7511,
  "facts": 22263,
- "loom_acc": 0.9276666666666666,
- "loom_coverage": 0.928,
- "loom_answered_precision": 0.9996408045977011,
+ "loom_acc": 0.9283333333333333,
+ "loom_coverage": 0.9286666666666666,
+ "loom_answered_precision": 0.9996410624551328,
  "bm25_acc": 0.39066666666666666,
  "embed_acc": 0.37533333333333335,
  "multihop": {

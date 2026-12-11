@@ -173,7 +173,7 @@ keyboard-adjacent typos. Raw: `results/hard_eval.json`.
 
 | System | Overall acc | Exact-mention | Notes |
 |---|---|---|---|
-| LOOM | **0.776** | 0.932 | 100% on abstain-gold subsets; typo 0.795; p50 0.27 ms in-process |
+| LOOM | **0.776** | 0.932 | 100% on abstain-gold subsets; typo 0.795; p50 0.32 ms in-process (rerun 2026-12-10; accuracy identical to the original run) |
 | SQLite FTS5 | 0.424 | 0.816 | strong on exact names, no abstention |
 | BM25 | 0.354 | 0.619 | typos collapse (0.084) |
 | SQLite exact-match | 0.363 | 0.624 | brittle to any mention variation |
@@ -181,8 +181,8 @@ keyboard-adjacent typos. Raw: `results/hard_eval.json`.
 
 LOOM by kind: exact 0.932, reversed 0.932, stated-lower 0.896, typo 0.795,
 initial 0.385, surname 0.193 (most surnames are shared at 200k scale;
-ambiguity correctly abstains). LOOM store 41.5 MB vs SQLite 59.8 MB for
-the same facts. Fuzz suite (`prototype/fuzz_test.py`): malformed
+ambiguity correctly abstains). LOOM store 29.8 MB (fresh v3 build) vs
+SQLite 59.8 MB for the same facts. Fuzz suite (`prototype/fuzz_test.py`): malformed
 inputs, corrupt/truncated stores, and parallel updates all handled with
 JSON errors and no lost writes.
 
@@ -211,7 +211,7 @@ CLI invocations remain ~0.2 s wall (interpreter + index load, once per process).
 |---|---|---|---|---|
 | Wikidata demo (22,263 facts, v2 JSON linker) | 0.17 MB | 0.40 MB | 0.57 MB | 25 B |
 | IMDb hard (289,702 facts, v2 JSON linker) | 4.2 MB | 37.0 MB | 41.5 MB | 143 B |
-| IMDb hard (v3 binary linker, estimated) | 4.2 MB | ~21 MB | ~26 MB | ~89 B |
+| IMDb hard (v3 binary linker, measured fresh build) | 4.2 MB | 25.6 MB | 29.8 MB | 103 B |
 
 The lattice-only headline (3.3 B/fact at 10M synthetic facts) excludes
 names and linker indexes, which dominate at person scale. `loom stats`

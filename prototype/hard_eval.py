@@ -231,7 +231,9 @@ for pid, a, gold, q, kind, abstain in queries:
     if abstain:
         loom_res.append(got is None)
     else:
-        loom_res.append(got is not None and got[0] == pid and got[1] == a and got[2] in gold)
+        # store attrs are canonicalised lowercase; gold attrs keep the
+        # source CamelCase (birthYear) -- compare case-insensitively
+        loom_res.append(got is not None and got[0] == pid and got[1].lower() == a.lower() and got[2] in gold)
 loom_times = np.array(loom_times)
 systems["LOOM"] = {"acc": float(np.mean(loom_res)),
                    "lat_ms_p50": float(np.percentile(loom_times, 50)*1000),
@@ -245,7 +247,7 @@ def eval_solver(solver, name):
         if abstain:
             res.append(got is None)
         else:
-            res.append(got is not None and got[0] == pid and got[1] == a and got[2] in gold)
+            res.append(got is not None and got[0] == pid and got[1].lower() == a.lower() and got[2] in gold)
     systems[name] = {"acc": float(np.mean(res))}
     by_kind = {}
     for kind in sorted({qq[4] for qq in queries}):
@@ -265,7 +267,7 @@ def embed_solve_idx(i):
 res = []
 for i, (pid, a, gold, q, kind, abstain) in enumerate(queries):
     got = embed_solve_idx(i)
-    res.append(False if abstain else (got[0] == pid and got[1] == a and got[2] in gold))
+    res.append(False if abstain else (got[0] == pid and got[1].lower() == a.lower() and got[2] in gold))
 systems["EMBED"] = {"acc": float(np.mean(res))}
 print("EMBED", systems["EMBED"])
 

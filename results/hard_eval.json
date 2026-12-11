@@ -5,9 +5,9 @@
  "queries": 3941,
  "systems": {
   "LOOM": {
-   "acc": 0.7759451915757422,
-   "lat_ms_p50": 0.2655982971191406,
-   "lat_ms_p99": 24.572658538818356,
+   "acc": 0.775691448870845,
+   "lat_ms_p50": 0.3151893615722656,
+   "lat_ms_p99": 30.549097061157198,
    "by_kind": {
     "exact": 0.9324,
     "initial": 0.3848,
@@ -16,12 +16,12 @@
     "stated-lower": 0.896,
     "surname": 0.1934,
     "typo": 0.7951,
-    "unknown-attr": 1.0,
+    "unknown-attr": 0.995,
     "unknown-entity": 1.0
    }
   },
   "BM25": {
-   "acc": 0.3537173306267445,
+   "acc": 0.35320984521695004,
    "by_kind": {
     "exact": 0.6192,
     "initial": 0.1079,
@@ -29,13 +29,13 @@
     "reversed": 0.5839,
     "stated-lower": 0.6329,
     "surname": 0.0918,
-    "typo": 0.0835,
+    "typo": 0.0797,
     "unknown-attr": 0.0,
     "unknown-entity": 0.0
    }
   },
   "SQLite-exact": {
-   "acc": 0.3633595534128394,
+   "acc": 0.3631058107079421,
    "by_kind": {
     "exact": 0.6238,
     "initial": 0.0,
@@ -44,7 +44,7 @@
     "stated-lower": 0.0,
     "surname": 0.0,
     "typo": 0.0,
-    "unknown-attr": 1.0,
+    "unknown-attr": 0.995,
     "unknown-entity": 1.0
    }
   },
@@ -66,7 +66,7 @@
    "acc": 0.1415884293326567
   }
  },
- "loom_store_bytes": 41541054,
+ "loom_store_bytes": 29778904,
  "sqlite_db_bytes": 59842560,
  "doc_bytes": 14821433
 }
