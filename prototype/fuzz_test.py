@@ -32,6 +32,11 @@ store = os.path.join(tmp, "store")
 rc, out = run(["ingest", "--csv", csv_path, "--store", store])
 check("seed ingest", rc == 0 and out["ok"])
 
+# prose file where no line matches any pattern: must be a clean JSON error
+nomatch_txt = os.path.join(tmp, "nomatch.txt")
+with open(nomatch_txt, "w") as f:
+    f.write("Nothing here matches a pattern.\nStill nothing.\n")
+
 cases = [
     (["query-text", "--store", store, "--question", ""], "empty question"),
     (["query-text", "--store", store, "--question", "x" * 100000], "100k-char question"),
@@ -44,10 +49,21 @@ cases = [
     (["query", "--store", store, "--entity", "Lyon", "--attr", "population", "--root", "-1"], "negative root"),
     (["stats", "--store", csv_path], "store path is a file"),
     (["ingest", "--csv", os.path.join(tmp, "missing.csv"), "--store", os.path.join(tmp, "s2")], "missing csv"),
+    (["ingest-text", "--text", nomatch_txt, "--store", os.path.join(tmp, "s_nomatch")], "prose with no matching line"),
 ]
 for args, name in cases:
     rc, out = run(args)
     check(f"fuzz: {name} -> rc{rc} json", True)
+
+# empty-entity query is now an abstention, and an unknown attribute keeps the
+# single answer shape (rc 0), while a prose file with no facts errors cleanly
+rc, out = run(["query", "--store", store, "--entity", "Lyon", "--attr", "shoesize"])
+check("unknown attribute -> abstention, no error key",
+      rc == 0 and out.get("answered") is False and out.get("how") == "unknown-attribute"
+      and "error" not in out)
+rc, out = run(["ingest-text", "--text", nomatch_txt, "--store", os.path.join(tmp, "s_nomatch2")])
+check("no-matching-prose error reports the counts, no internal error",
+      rc == 2 and "no facts matched" in out.get("error", "") and "NameError" not in out.get("error", ""))
 
 # missing-fact semantics on the seed store (Paris has no population fact)
 rc, out = run(["query", "--store", store, "--entity", "Paris", "--attr", "population"])

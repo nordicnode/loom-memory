@@ -8,11 +8,11 @@ Pages/API:
   GET  /                    the single-page UI
   GET  /api/stores?root=DIR list stores under a root
   GET  /api/stats?store=DIR store summary (+attrs for the lookup form)
-  POST /api/query-text      {store, question}
-  POST /api/query           {store, entity, attribute}
+  POST /api/query-text      {store, question}      (also answers "who works at X")
+  POST /api/query           {store, entity, attribute} or {store, entity} or {store, attribute, value}
   POST /api/update          {store, entity, attribute, value}
   POST /api/delete          {store, entity, attribute}
-  POST /api/ingest-text     {store, text}          (prose paste/upload)
+  POST /api/ingest-text     {store, text, resolve_pronouns}   (prose paste/upload)
   POST /api/ingest-csv      {store, csv_text}      (triples or wikidata CSV content)
 
 All store/file paths must live under LOOM_UI_ROOT (os.pathsep list;
@@ -104,6 +104,9 @@ footer{color:var(--muted);font-size:12px;text-align:center;padding-top:6px}
       <button id="addBtn">Add facts</button>
       <button id="fileBtn" class="filebtn" type="button">Choose a file…</button>
       <input type="file" id="docFile" accept=".txt,.md,.csv,text/plain,text/csv" class="hidden">
+      <label style="display:flex;gap:8px;align-items:center;color:var(--muted);font-size:13px;margin:0">
+        <input type="checkbox" id="corefBox"> Resolve pronouns (she/he/they/it)
+      </label>
     </div>
     <div id="addMsg" class="msg"></div>
   </div>
@@ -148,7 +151,12 @@ async function ask(qOverride) {
   box.innerHTML = '<div class="answer-meta">Asking…</div>';
   try {
     const r = await api("/api/query-text", {store, question: q});
-    if (r.answered) {
+    if (r.answered && Array.isArray(r.entities)) {
+      // reverse answer: "Who works at Google?" returns entities, not one value
+      box.innerHTML = `<div class="big-value">${esc(r.entities.join(", ") || r.value)}${badge(r.how, true)}</div>
+        <div class="answer-meta">${esc(r.attribute)} = ${esc(r.value)}</div>
+        <details><summary>details</summary><pre>${esc(JSON.stringify(r, null, 2))}</pre></details>`;
+    } else if (r.answered) {
       box.innerHTML = `<div class="big-value">${esc(r.value)}${badge(r.how, true)}</div>
         <div class="answer-meta">${esc(r.entity)} · ${esc(r.attribute)}${r.warning ? " · " + esc(r.warning) : ""}</div>
         <details><summary>details</summary><pre>${esc(JSON.stringify(r, null, 2))}</pre></details>`;
@@ -175,7 +183,7 @@ async function addFacts() {
   try {
     const r = isCsv
       ? await api("/api/ingest-csv", {store, csv_text: text})
-      : await api("/api/ingest-text", {store, text});
+      : await api("/api/ingest-text", {store, text, resolve_pronouns: $("corefBox").checked});
     const ex = r.extract ? ` (${r.extract.matched}/${r.extract.lines} lines matched)` : "";
     setMsg(`Added ${r.facts} facts${ex}. Now ask a question above.`, true);
     loadStats();
@@ -255,16 +263,31 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/query-text":
                 self._json(200, loom_core.query_text(store, body.get("question", ""), root_index=body.get("root")))
             elif parsed.path == "/api/query":
-                self._json(200, loom_core.query_entity(store, body.get("entity", ""), body.get("attribute", ""), root_index=body.get("root")))
+                # three shapes: entity+attribute, entity alone (summary),
+                # attribute+value (reverse: every entity holding the value)
+                entity = body.get("entity") or ""
+                attr = body.get("attribute") or ""
+                value = body.get("value")
+                if value not in (None, ""):
+                    self._json(200, loom_core.reverse_lookup(store, attr, value,
+                                                            root_index=body.get("root")))
+                elif entity and not attr:
+                    self._json(200, loom_core.entity_summary(store, entity,
+                                                             root_index=body.get("root")))
+                else:
+                    self._json(200, loom_core.query_entity(store, entity, attr, root_index=body.get("root")))
             elif parsed.path == "/api/update":
                 self._json(200, loom_core.update_fact(store, body.get("entity", ""), body.get("attribute", ""), body.get("value", "")))
             elif parsed.path == "/api/delete":
                 self._json(200, loom_core.delete_fact(store, body.get("entity", ""), body.get("attribute", "")))
             elif parsed.path == "/api/ingest-text":
-                # "Add facts" to an existing library merges; ingesting as a
-                # fresh store would silently delete everything already there.
+                # "Add facts" to an existing library merges; a fresh
+                # build would silently delete everything already there.
                 exists = os.path.exists(os.path.join(store, "manifest.json"))
-                self._json(200, loom_core.ingest_text_content(body.get("text", ""), store, merge=exists))
+                self._json(200, loom_core.ingest_text_content(
+                    body.get("text", ""), store,
+                    resolve_pronouns=bool(body.get("resolve_pronouns")),
+                    merge=exists))
             elif parsed.path == "/api/ingest-csv":
                 import tempfile
                 fd, tmp = tempfile.mkstemp(suffix=".csv", prefix="loom_ui_")

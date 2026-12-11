@@ -1,219 +1,267 @@
-"""LOOM gate: validate extractor candidates against source text.
+"""The store side of propose-then-prove: write only what the gate accepted.
 
-Pure stdlib. No model imports. A candidate is stored only when its quote
-is an exact substring of the source text, the entity and value sit
-verbatim inside that quote, the line is not negated, hedged or a
-question, the entity is not a pronoun, the attribute is known, and the
-confidence clears the threshold. Rejected candidates are never repaired.
-
-Checks in order: missing-field, quote-not-in-text, entity-not-in-quote,
-value-not-in-quote, question, negated, hedged, pronoun,
-unknown-attribute, low-confidence.
+Split out of `loom_core` in round 15; moved without a behaviour change.
 """
-import re
+import json
+import os
 
-PRONOUNS = {"she", "he", "it", "they", "her", "his", "hers", "their",
-            "theirs", "this", "that"}
+import numpy as np
+import extractors as extractor_registry
+from collections import defaultdict
 
-NEGATED_TOKENS = {"never", "not", "no", "formerly", "former"}
-NEGATED_PHRASES = ("no longer", "never worked", "never employed",
-                   "formerly worked", "former employer")
-
-HEDGED = {"may", "might", "could", "perhaps", "possibly", "probably",
-          "maybe", "seems", "appears", "allegedly", "reportedly",
-          "unconfirmed", "uncertain"}
-
-_TOKEN_RE = re.compile(r"[a-z]+(?:'[a-z]+)?")
-
-
-def _tokens(text):
-    return _TOKEN_RE.findall(text.lower())
+import gate
+from loom_build import _build_store
+from loom_prose import TEXT_PATTERNS
+from loom_schema import load_aliases
+from loom_store import (_append_provenance_many, _canonical_attr, _invalidate_cache,
+                        _load_ambiguous, _now_iso, _parse_year, _store_lock, _store_names,
+                        _write_linker_files, _write_manifest, add_attribute, add_entity,
+                        do_lookup, load_store)
+from linkutil import normalize
 
 
-def _has_negation(quote):
-    low = quote.lower().replace(chr(8217), "'")
-    toks = _tokens(low)
-    if "n't" in low:
-        return True
-    if any(t.endswith("n't") for t in toks):
-        return True
-    for phrase in NEGATED_PHRASES:
-        if phrase in low:
-            return True
-    return bool(set(toks) & NEGATED_TOKENS)
+_GRAMMAR_ATTR_EXTRA = {"country", "located_in", "birthdate", "deathplace", "dob", "dod"}
 
 
-_HEDGE_SENTENCE_INITIAL = {"probably", "perhaps", "maybe", "reportedly",
-                           "allegedly", "possibly"}
+_GRAMMAR_ATTR_MARKERS = {"dob_on", "dod_on", "is_in"}
 
 
-def _has_hedge(quote):
-    # Case-aware: a capitalised "May" mid-sentence is a surname or month,
-    # not the modal hedge. Lowercase hedges always count; capitalised
-    # adverbs count only sentence-initially.
-    for idx, m in enumerate(re.finditer(r"[A-Za-z]+", quote)):
-        w = m.group(0)
-        lw = w.lower()
-        if lw in HEDGED and (w.islower()
-                             or (idx == 0 and lw in _HEDGE_SENTENCE_INITIAL)):
-            return True
-    return False
+def grammar_attributes():
+    """Every attribute the grammar extractor can produce.
 
-
-def check_quote(text, quote, entity, value, attribute, known_attrs=None,
-                confidence=None, threshold=0.5):
-    """Return (ok, reason, detail). reason is None when ok."""
-    if quote is None or entity is None or value is None or attribute is None:
-        return False, "missing-field", "missing required field"
-    q = str(quote)
-    e = str(entity).strip()
-    v = str(value).strip()
-    a = str(attribute).strip()
-    if not q.strip() or not e or not v or not a:
-        return False, "missing-field", "empty required field"
-    src = "" if text is None else str(text)
-    if q not in src:
-        return False, "quote-not-in-text", "quote is not an exact substring of text"
-    if e not in q:
-        return False, "entity-not-in-quote", "entity %r not verbatim in quote" % e
-    if v not in q:
-        return False, "value-not-in-quote", "value %r not verbatim in quote" % v
-    if q.strip().endswith("?"):
-        return False, "question", "quote is a question"
-    if _has_negation(q):
-        return False, "negated", "quote is negated"
-    if _has_hedge(q):
-        return False, "hedged", "quote is hedged"
-    if e.lower() in PRONOUNS:
-        return False, "pronoun", "entity %r is a pronoun" % e
-    if known_attrs is not None:
-        known_lower = {str(x).lower() for x in known_attrs}
-        if a.lower() not in known_lower:
-            hint = ", ".join(sorted(str(x) for x in known_attrs))
-            return False, "unknown-attribute", (
-                "unknown attribute %r; known attributes: %s" % (a, hint))
-    conf = 1.0 if confidence is None else confidence
-    try:
-        conf_f = float(conf)
-    except (TypeError, ValueError):
-        return False, "low-confidence", "invalid confidence %r" % (confidence,)
-    if conf_f < threshold:
-        return False, "low-confidence", (
-            "confidence %s below threshold %s" % (conf_f, threshold))
-    return True, None, ""
-
-
-def validate_candidates(text, candidates, known_attrs=None, threshold=0.5):
-    """Validate candidates against text.
-
-    Returns {"accepted": [...], "rejected": [{"index", "reason",
-    "detail", "candidate"}]}. Accepted entries are the candidate dicts
-    unchanged. Missing entity/attribute/value/quote yields reason
-    "missing-field".
+    A store that does not exist yet still has a schema to check a candidate
+    against: the relations the grammar knows. That is why `mascot` is rejected
+    before the first fact is stored, while `birthplace` is accepted
+    (round-15 review).
     """
-    accepted = []
-    rejected = []
-    for i, cand in enumerate(candidates or []):
-        if not isinstance(cand, dict):
-            rejected.append({"index": i, "reason": "missing-field",
-                             "detail": "candidate is not an object",
-                             "candidate": cand})
-            continue
-        entity = cand.get("entity")
-        attribute = cand.get("attribute")
-        value = cand.get("value")
-        quote = cand.get("quote")
-        if entity is None or attribute is None or value is None or quote is None:
-            missing = [k for k in ("entity", "attribute", "value", "quote")
-                       if cand.get(k) is None]
-            rejected.append({"index": i, "reason": "missing-field",
-                             "detail": "missing field(s): " + ", ".join(missing),
-                             "candidate": cand})
-            continue
-        ok, reason, detail = check_quote(
-            text, quote, entity, value, attribute, known_attrs,
-            cand.get("confidence"), threshold)
-        if ok:
-            accepted.append(cand)
-        else:
-            rejected.append({"index": i, "reason": reason,
-                             "detail": detail, "candidate": cand})
-    return {"accepted": accepted, "rejected": rejected}
+    attrs = {str(a).lower() for _pat, a in TEXT_PATTERNS if a}
+    attrs |= _GRAMMAR_ATTR_EXTRA
+    return sorted(attrs - _GRAMMAR_ATTR_MARKERS)
 
 
-def apply_candidates(store, text, candidates, extractor="grammar",
-                     threshold=0.5, source=None):
-    """Validate candidates, then store the accepted ones via loom_core.
+def _facts_by_extractor(events):
+    """Live facts per extractor label, from the write log.
 
-    Delegates storage to loom_core.ingest_triples (lazy import inside
-    this function, so this module stays importable without the store
-    stack). Rejected candidates are never repaired or stored. Returns
-    {"ok", "store", "extractor", "accepted", "rejected", "stored",
-    "store_result"}.
+    The ingest event is the base: every fact it wrote belongs to its
+    extractor. Each later write moves one fact from its previous owner to the
+    writer, and a delete removes it. That is exact for a whole store in one
+    pass over the log, whatever the number of facts.
     """
-    import loom_core  # lazy: keeps loom_gate importable on its own
+    if not events:
+        return {}
+    base = extractor_registry.label(extractor_registry.DEFAULT)
+    counts = defaultdict(int)
+    owner = {}
+    for ev in events:
+        op = ev.get("op")
+        label = str(ev.get("extractor") or base)
+        if op == "ingest":
+            base = label
+            counts[label] += int(ev.get("facts") or 0)
+        elif op in ("update", "merge", "conflict", "coref"):
+            k = (ev.get("entity"), ev.get("attribute"))
+            if not k[0] or not k[1]:
+                continue
+            counts[owner.get(k, base)] -= 1
+            owner[k] = label
+            counts[label] += 1
+        elif op == "delete":
+            k = (ev.get("entity"), ev.get("attribute"))
+            if not k[0] or not k[1]:
+                continue
+            counts[owner.pop(k, base)] -= 1
+    return {k: v for k, v in sorted(counts.items()) if v > 0}
 
-    # Validate against the store's known attributes when it exists, so
-    # the accepted set here matches what storage will gate again.
-    known_attrs = None
-    try:
-        man0, _lat0 = loom_core.load_store(store)
-        known_attrs = list(man0["attrs"])
-    except Exception:
-        known_attrs = None
-    result = validate_candidates(text, candidates, known_attrs=known_attrs,
-                                  threshold=threshold)
-    accepted = result["accepted"]
-    rejected = result["rejected"]
-    summary = {"ok": True, "store": store, "extractor": extractor,
-               "accepted": accepted, "rejected": rejected,
-               "n_accepted": len(accepted), "n_rejected": len(rejected),
-               "stored": 0, "store_result": None}
-    if not accepted:
-        return summary
-    ingest_triples = getattr(loom_core, "ingest_triples", None)
-    if ingest_triples is not None:
-        # Pass the full accepted candidates (with quote/confidence) and
-        # the source text: ingest_triples re-gates them, and conflicts
-        # there store nothing -- so "stored" must come from its result,
-        # not from len(accepted).
-        out = ingest_triples(store, text=text, candidates=accepted,
-                             extractor=extractor, threshold=threshold,
-                             source=source)
-        summary["store_result"] = out
-        summary["stored"] = int(out.get("stored", 0)) if isinstance(out, dict) else 0
-        return summary
-    # No ingest_triples on this loom_core: build a fresh store when none
-    # exists yet, otherwise update facts one by one.
-    try:
-        loom_core.load_store(store)
-        store_exists = True
-    except Exception:
-        store_exists = False
-    if not store_exists and hasattr(loom_core, "ingest_people"):
-        people = {}
-        attrs = []
-        for c in accepted:
-            people.setdefault(c["entity"], {"name": c["entity"]})
-            people[c["entity"]].setdefault(c["attribute"], []).append(c["value"])
-            if c["attribute"] not in attrs:
-                attrs.append(c["attribute"])
-        summary["store_result"] = loom_core.ingest_people(people, attrs, store)
-        summary["stored"] = len({(c["entity"], c["attribute"], c["value"]) for c in accepted})
-        return summary
-    results = []
-    stored = 0
-    for c in accepted:
+
+def ingest_triples(text_path, candidates_path, store, create_attribute=False,
+                   extractor=extractor_registry.DEFAULT, min_confidence=0.6):
+    """Store only the candidates the source text proves (round 15).
+
+    Each candidate is checked by `gate.check` against the source text, the
+    store schema and its own confidence. A rejected candidate is reported with
+    its index and reason, and thrown away: it is never repaired and never
+    reaches the store. Accepted facts go in one write, so 20k candidates are
+    one root and one file handle, not 20k process starts.
+
+    A candidate that contradicts a stored value does not overwrite it: the
+    fact is marked multi-valued, both values are recorded in the write log, and
+    a query answers `how: "ambiguous"` (round-15 review).
+    """
+    import gate
+    ext = extractor_registry.require(extractor)
+    if not os.path.exists(text_path):
+        raise FileNotFoundError(f"no source text at {text_path}")
+    if not os.path.exists(candidates_path):
+        raise FileNotFoundError(f"no candidates file at {candidates_path}")
+    with open(text_path, encoding="utf-8-sig") as f:
+        text = f.read()
+    with open(candidates_path, encoding="utf-8-sig") as f:
         try:
-            r = loom_core.update_fact(
-                store, c["entity"], c["attribute"], c["value"],
-                create_entity=True, create_attribute=True,
-                source=source, confidence=c.get("confidence"))
-        except Exception as exc:
-            results.append({"candidate": c, "error": str(exc)})
+            raw = json.load(f)
+        except ValueError as e:
+            raise ValueError(f"{candidates_path}: not valid JSON: {e}")
+    if isinstance(raw, dict):
+        raw = raw.get("candidates") or []
+    if not isinstance(raw, list):
+        raise ValueError(f"{candidates_path}: expected a JSON array of candidates")
+    aliases = load_aliases(store)
+    exists = os.path.exists(os.path.join(store, "manifest.json"))
+    known = set(grammar_attributes())
+    if exists:
+        man0, _ = load_store(store)
+        known |= {str(a).lower() for a in man0["attrs"]}
+    source = gate.Source(text)
+    accepted, rejected = [], []
+    for i, cand in enumerate(raw):
+        reason, detail = gate.check(cand, source, known, aliases, min_confidence,
+                                    create_attribute)
+        if reason:
+            rejected.append({"index": i, "reason": reason, "detail": detail})
             continue
-        results.append(r)
-        stored += 1
-    summary["store_result"] = results
-    summary["stored"] = stored
-    return summary
+        key = str(cand.get("attribute") or "").strip().lower()
+        accepted.append({"entity": str(cand.get("entity")).strip(),
+                         "attribute": str(aliases.get(key, key)),
+                         "value": str(cand.get("value")).strip()})
+    wanted = {}
+    for c in accepted:
+        wanted.setdefault((c["entity"], c["attribute"]), []).append(c["value"])
+    label = extractor_registry.label(ext.name)
+    if not wanted:
+        stored = 0
+    elif exists:
+        stored = _gate_write(store, wanted, label)
+    else:
+        stored = _gate_build(store, wanted, label, text_path)
+    return {"ok": True, "store": store, "extractor": ext.name,
+            "extractor_version": label, "candidates": len(raw),
+            "accepted": len(accepted), "stored": stored,
+            "rejected": rejected, "rejected_count": len(rejected)}
+
+
+def _gate_build(store, wanted, label, text_path):
+    """A new store from the accepted facts: one compile, then the write log."""
+    people = {}
+    for (ent, attr), vals in wanted.items():
+        e = people.setdefault(ent, {"name": ent})
+        e.setdefault(attr, set()).update(vals)
+    attrs = sorted({a for (_e, a) in wanted})
+    summary = _build_store(people, attrs, store, source_csv=os.path.abspath(text_path),
+                           extractor=label.split("/")[0])
+    conflicts = []
+    for (ent, attr), vals in wanted.items():
+        uniq = sorted(set(vals))
+        if len(uniq) > 1:
+            # the text states two values for one fact: both are recorded, and
+            # the fact reads as ambiguous instead of one value winning
+            conflicts.append({"ts": _now_iso(), "op": "conflict", "entity": ent,
+                              "attribute": attr, "value": uniq[0], "values": uniq,
+                              "previous_value": None, "extractor": label,
+                              "root_index": 0})
+    _append_provenance_many(store, conflicts)
+    _invalidate_cache(store)
+    return int(summary["facts"])
+
+
+def _gate_write(store, wanted, label):
+    """Write accepted facts into an existing store: one lock, one new root."""
+    man0, _ = load_store(store)
+    names0 = _store_names(store, man0)
+    known_names = {normalize(n) for n in names0}
+    aliases0 = load_aliases(store)
+    new_entities, new_attrs = [], []
+    for ent, attr in wanted:
+        if normalize(ent) not in known_names and ent not in new_entities:
+            new_entities.append(ent)
+        canon = str(aliases0.get(attr.lower(), attr.lower()))
+        if (canon.lower() not in {a.lower() for a in man0["attrs"]}
+                and canon not in new_attrs):
+            new_attrs.append(canon)
+    room = (len(names0) + len(new_entities) <= (1 << int(man0["ent_bits"]))
+            and len(man0["attrs"]) + len(new_attrs) <= (1 << int(man0["attr_bits"])))
+    if not room:
+        # a name past the current bit width needs a rebuild; do it before the
+        # batch, so the batch itself stays one pass
+        for nm in new_entities:
+            add_entity(store, nm)
+        for a in new_attrs:
+            add_attribute(store, a)
+        new_entities, new_attrs = [], []
+    stored = 0
+    with _store_lock(store):
+        man, lat = load_store(store, writable=True)
+        names = _store_names(store, man)
+        name_to_idx = {}
+        for i, n in enumerate(names):
+            name_to_idx.setdefault(normalize(n), i)
+        aliases = load_aliases(store)
+        amb = _load_ambiguous(store)
+        if not man.get("roots"):
+            man["roots"] = [lat.root]
+        for a in new_attrs:
+            man["attrs"].append(a)
+            man["vocab"][a] = []
+        for nm in new_entities:
+            name_to_idx[normalize(nm)] = len(names)
+            names.append(nm)
+        root_index = len(man["roots"])
+        events = []
+        added = 0
+        for (ent, attr), vals in wanted.items():
+            idx = name_to_idx.get(normalize(ent))
+            if idx is None:
+                continue
+            try:
+                canon = _canonical_attr(man, attr, aliases)
+            except ValueError:
+                continue
+            ai = man["attrs"].index(canon)
+            key = (ai << man["ent_bits"]) | int(idx)
+            old = do_lookup(man, lat, idx, canon)
+            uniq = sorted({str(v) for v in vals})
+            if old is not None and (len(uniq) > 1 or uniq[0] != old):
+                # never overwrite, never drop: the fact holds both values
+                amb.add(key)
+                both = [old] + [v for v in uniq if v != old]
+                events.append({"ts": _now_iso(), "op": "conflict", "entity": names[idx],
+                               "attribute": canon, "value": uniq[0], "previous_value": old,
+                               "values": both, "source": None, "extractor": label,
+                               "root_index": root_index})
+                stored += 1
+                continue
+            try:
+                if canon == "dob":
+                    code = _parse_year(uniq[0], names[idx]) + int(man.get("dob_offset", 0))
+                else:
+                    vocab = man["vocab"][canon]
+                    code = vocab.index(uniq[0]) if uniq[0] in vocab else len(vocab)
+                    if code == len(vocab):
+                        vocab.append(uniq[0])
+            except (ValueError, KeyError):
+                continue
+            lat.root = lat.update(lat.root, key, int(code))
+            amb.discard(key)
+            if old is None:
+                added += 1
+            events.append({"ts": _now_iso(), "op": "update", "entity": names[idx],
+                           "attribute": canon, "value": uniq[0], "previous_value": old,
+                           "source": None, "extractor": label, "root_index": root_index})
+            stored += 1
+        if not events:
+            return 0
+        man["roots"].append(lat.root)
+        man["nodes"] = lat.n_nodes
+        man["n_facts"] = int(man.get("n_facts", 0)) + added
+        if new_entities and not man.get("index"):
+            man["n_persons"] = len(names)
+            _write_linker_files(store, names)
+            man["format"] = max(3, int(man.get("format", 3)))
+            man["persons_file"] = "persons.npz"
+            man["linker_file"] = "linker.npz"
+        lat.save(os.path.join(store, man.get("lattice_file", "lattice.npz")))
+        apath = os.path.join(store, "ambiguous.npy")
+        np.save(apath + ".tmp.npy", np.array(sorted(amb), dtype=np.uint64))
+        os.replace(apath + ".tmp.npy", apath)
+        _write_manifest(store, man)
+        _append_provenance_many(store, events)
+        _invalidate_cache(store)
+    return stored

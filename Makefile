@@ -14,11 +14,16 @@ help:
 test:
 	python3 prototype/test_loom.py
 	python3 prototype/test_cli.py
+	python3 prototype/test_precision.py
+	python3 prototype/test_schema.py
+	python3 prototype/test_reverse.py
+	python3 prototype/test_batch.py
+	python3 prototype/test_hard.py
+	python3 prototype/test_gate.py
 	python3 prototype/test_mcp.py
 	python3 prototype/fuzz_test.py
 	python3 prototype/test_oracle.py
 	python3 prototype/test_ui.py
-	python3 prototype/test_gate.py
 
 test-all: test lib
 	python3 prototype/temporal_test.py

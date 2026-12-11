@@ -1,2 +1,11 @@
-#!/bin/sh
-exec python3 "$(dirname "$0")/prototype/loom_cli.py" "$@"
+#!/usr/bin/env python3
+"""LOOM entry point: run the CLI in this checkout (no shell wrapper, so a
+cold query pays one process start instead of two)."""
+import os, sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "prototype"))
+
+from loom_cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    raise SystemExit(main())

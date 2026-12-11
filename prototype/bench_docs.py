@@ -1,350 +1,109 @@
-"""Document-extraction cascade benchmark.
+"""Document-corpus benchmark: how much of a real document corpus LOOM reads.
 
-Builds a deterministic prose corpus (seed 20261210) from
-data/wikidata_people.csv, renders birthplace/employer facts with a fixed set
-of templates plus adversarial lines that carry no gold fact, then scores:
+`benchmark/docs_corpus.jsonl` holds labelled document lines: one JSON object per
+line with `doc` (the document it came from), `text` (the line) and `facts` (the
+triples that line must store, an empty list when it must store nothing).
 
-- grammar: raw candidates from loom_core.extract_text_facts
-- local: raw GLiNER2 candidates, or None when gliner2 is not installed
-- cascade: grammar + local (when available) candidates, deduplicated and
-  validated by loom_gate against KNOWN_ATTRS
+`loom bench-docs` prepares every line exactly as `ingest-text` does (markdown
+blocks skipped, bullet markers stripped), runs the prose extractor, and reports:
 
-Scoring is per line on normalized (entity, attribute, value) triples: a
-prediction only counts when it matches the gold triple of its own line.
-Coverage is the share of gold-bearing lines that produced at least one
-pre-gate candidate; recall/precision/false_facts describe accepted
-(gate-passing) candidates scored against gold.
+  recall      of the facts a line states, the share that was stored (mean over
+              the lines that state at least one fact)
+  precision   of the facts that were stored, the share the corpus states
+  false_facts facts stored where the corpus states none
+  coverage    share of lines that state a fact
+
+A missed fact is a miss, never a wrong fact: recall can fall, precision and
+`false_facts` say whether anything wrong entered the store (round-14 review).
 """
-import argparse
-import csv
-import importlib.util
 import json
-import random
-import re
-import sys
-from collections import Counter
-from pathlib import Path
+import os
+import time
+from collections import defaultdict
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
+import extractors
 import loom_core
-import loom_gate
 
-SEED = 20261210
-FULL_PERSONS = 400
-QUICK_PERSONS = 40
-KNOWN_ATTRS = {"birthplace", "employer", "dob", "founded", "headquarters",
-               "capital", "population", "occupation", "location"}
-
-_QCODE_RE = re.compile(r"Q\d+")
-_YEAR_RE = re.compile(r"(\d{4})")
+CORPUS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                      "benchmark", "docs_corpus.jsonl")
 
 
-def _csv_path():
-    here = Path(__file__).resolve().parent
-    for cand in (here.parent / "data" / "wikidata_people.csv",
-                 here / "data" / "wikidata_people.csv",
-                 Path.cwd() / "data" / "wikidata_people.csv"):
-        if cand.exists():
-            return cand
-    return here.parent / "data" / "wikidata_people.csv"
+def load_corpus(path):
+    items = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                items.append(json.loads(line))
+    return items
 
 
-def _usable(value):
-    v = " ".join(str(value or "").split())
-    return bool(v) and _QCODE_RE.fullmatch(v) is None and any(c.isalpha() for c in v)
-
-
-def _norm(value):
-    v = str(value or "").lower().replace(chr(8217), "'").strip()
-    v = " ".join(v.split())
-    return v.strip(" .,\"'")
-
-
-def _triple(entity, attribute, value):
-    return (_norm(entity), str(attribute or "").strip().lower(), _norm(value))
-
-
-def _load_persons(n_persons):
-    with open(_csv_path(), encoding="utf-8-sig", newline="") as f:
-        rows = list(csv.DictReader(f))
-    seen, persons = set(), []
+def _triples(rows):
+    out = set()
     for r in rows:
-        key = (r.get("person") or "").strip() or (r.get("personLabel") or "").strip()
-        if not key or key in seen:
-            continue
-        seen.add(key)
-        persons.append(r)
-        if len(persons) >= n_persons:
-            break
-    return persons
+        out.add((str(r.get("entity")), str(r.get("attribute")), str(r.get("value"))))
+    return out
 
 
-def _year(rng, row):
-    m = _YEAR_RE.match((row.get("dob") or "").strip())
-    if m:
-        return m.group(1)
-    return str(rng.randint(1950, 2009))
+def run(path=None, extractor="grammar"):
+    """Measure one extractor on the corpus, and report each stage it ran.
 
-
-def build_corpus(n_persons=FULL_PERSONS):
-    rng = random.Random(SEED)
-    persons = _load_persons(n_persons)
-    lines, gold = [], {}
-    for row in persons:
-        name = " ".join((row.get("personLabel") or "").split())
-        if not _usable(name):
-            continue
-        place = " ".join((row.get("birthPlaceLabel") or "").split())
-        if _usable(place):
-            t = rng.choice(["B1", "B2", "B3", "B4"])
-            if t == "B1":
-                line = f"{name} was born in {place}."
-            elif t == "B2":
-                _y = _year(rng, row)
-                line = f"{name} was born in {place} in {_y}."
-                gold[len(lines)] = {_triple(name, "birthplace", place),
-                                    _triple(name, "dob", _y)}
-                lines.append(line)
-                continue
-            elif t == "B3":
-                line = f"{place} is the birthplace of {name}."
-            else:
-                line = f"Born in {place}, {name} later became known."
-            gold[len(lines)] = {_triple(name, "birthplace", place)}
-            lines.append(line)
-        employer = " ".join((row.get("employerLabel") or "").split())
-        if _usable(employer):
-            t = rng.choice(["E1", "E2", "E3", "E4", "E5"])
-            if t == "E1":
-                line = f"{name} works at {employer}."
-            elif t == "E2":
-                line = f"{name} is employed by {employer}."
-            elif t == "E3":
-                line = f"{name} works for {employer}."
-            elif t == "E4":
-                line = f"{name} joined {employer} in {_year(rng, row)}."
-            else:
-                line = f"{employer} employs {name}."
-            gold[len(lines)] = {_triple(name, "employer", employer)}
-            lines.append(line)
-    usable = [r for r in persons
-              if _usable(r.get("personLabel"))
-              and (_usable(r.get("birthPlaceLabel")) or _usable(r.get("employerLabel")))]
-    adv_templates = [
-        lambda n, p, e: f"{n} never worked for {e}.",
-        lambda n, p, e: f"{n} no longer works at {e}.",
-        lambda n, p, e: f"{n} may have been born in {p}.",
-        lambda n, p, e: f"Was {n} born in {p}?",
-        lambda n, p, e: f"She was born in {p}.",
-    ]
-    for i in range(15):
-        row = usable[i % len(usable)] if usable else None
-        if row is None:
-            break
-        n = " ".join((row.get("personLabel") or "").split())
-        p = " ".join((row.get("birthPlaceLabel") or "").split())
-        e = " ".join((row.get("employerLabel") or "").split())
-        line = adv_templates[i % len(adv_templates)](n, p, e)
-        if "{n}" not in line and "{p}" not in line and "{e}" not in line:
-            lines.append(line)
-    return lines, gold
-
-
-def _round4(x):
-    return round(float(x), 4)
-
-
-def _score(pred_by_line, gold, gold_facts):
-    tp = fp = facts = 0
-    for idx, triples in pred_by_line.items():
-        uniq = set(triples)
-        facts += len(uniq)
-        good = gold.get(idx, set())
-        tp += len(uniq & good)
-        fp += len(uniq - good)
-    recall = tp / gold_facts if gold_facts else 0.0
-    precision = tp / facts if facts else 0.0
-    return recall, precision, facts, tp, fp
-
-
-def _grammar_candidates(lines):
-    by_line, candidates, line_of = {}, [], {}
-    for idx, line in enumerate(lines):
-        rows, _stats = loom_core.extract_text_facts(line)
-        triples = []
-        for row in rows or []:
-            cand = {"entity": str(row.get("entity", "")).strip(),
-                    "attribute": str(row.get("attribute", "")).strip(),
-                    "value": str(row.get("value", "")).strip(),
-                    "quote": line, "confidence": 1.0, "extractor": "grammar"}
-            if not cand["entity"] or not cand["attribute"] or not cand["value"]:
-                continue
-            line_of[id(cand)] = idx
-            candidates.append(cand)
-            triples.append(_triple(cand["entity"], cand["attribute"], cand["value"]))
-        by_line[idx] = triples
-    return candidates, line_of, by_line
-
-
-def _gliner2_available():
-    try:
-        return importlib.util.find_spec("gliner2") is not None
-    except Exception:
-        return False
-
-
-def _local_candidates(lines):
-    import loom_extract
-    extractor = loom_extract.get_extractor("local")
-    by_line, candidates, line_of = {}, [], {}
-    # One batched extract over the whole corpus instead of one model
-    # call per line (order of a minute either way at 694 lines, but the
-    # batched path is the one production ingest uses). Each candidate's
-    # quote is a sentence segment of its source line; map it back to
-    # the line containing that quote (falling back to entity+value).
-    text = "\n".join(lines)
-    for cand in extractor.extract(text) or []:
-        c = {"entity": str(cand.get("entity", "")).strip(),
-             "attribute": str(cand.get("attribute", "")).strip(),
-             "value": str(cand.get("value", "")).strip(),
-             "quote": "",
-             "confidence": cand.get("confidence", 1.0),
-             "extractor": "local"}
-        if not c["entity"] or not c["attribute"] or not c["value"]:
-            continue
-        quote = str(cand.get("quote") or "")
-        idx = next((i for i, ln in enumerate(lines) if quote and quote in ln), None)
-        if idx is None:
-            idx = next((i for i, ln in enumerate(lines)
-                        if c["entity"] in ln and c["value"] in ln), None)
-        if idx is None:
-            continue
-        c["quote"] = lines[idx]
-        line_of[id(c)] = idx
-        candidates.append(c)
-        by_line.setdefault(idx, []).append(
-            _triple(c["entity"], c["attribute"], c["value"]))
-    return candidates, line_of, by_line
-
-
-def _metrics(recall, precision, facts):
-    return {"recall": _round4(recall), "precision": _round4(precision),
-            "facts": int(facts)}
-
-
-def run_bench_docs(quick=False, extractor="grammar"):
-    if extractor is None or (isinstance(extractor, str) and not extractor.strip()):
-        extractor = "grammar"
-    key = str(extractor).strip().lower()
-    if key in ("gliner2", "gliner"):
-        key = "local"
-    if key not in ("grammar", "local"):
-        raise ValueError("unknown extractor %r; known extractors: grammar, local"
-                         % (extractor,))
-    lines, gold = build_corpus(QUICK_PERSONS if quick else FULL_PERSONS)
-    text = "\n".join(lines)
-    gold_facts = sum(len(v) for v in gold.values())
-
-    grammar_cands, grammar_line_of, grammar_by_line = _grammar_candidates(lines)
-    g_recall, g_precision, g_facts, _gtp, _gfp = _score(
-        grammar_by_line, gold, gold_facts)
-    grammar_metrics = _metrics(g_recall, g_precision, g_facts)
-
-    local_metrics = None
-    local_cands, local_line_of = [], {}
-    local_note = None
-    if _gliner2_available():
-        try:
-            local_cands, local_line_of, local_by_line = _local_candidates(lines)
-            l_recall, l_precision, l_facts, _ltp, _lfp = _score(
-                local_by_line, gold, gold_facts)
-            local_metrics = _metrics(l_recall, l_precision, l_facts)
-        except Exception as exc:
-            local_cands, local_line_of = [], {}
-            local_note = ("local extractor unavailable at runtime: %s; "
-                          "cascade ran grammar-only" % (exc,))
-    else:
-        local_note = ("local extractor skipped: gliner2 not installed "
-                      "(pip install \"loom-memory[extract]\")")
-
-    if key == "local":
-        stages = [(local_cands, local_line_of), (grammar_cands, grammar_line_of)]
-    else:
-        stages = [(grammar_cands, grammar_line_of), (local_cands, local_line_of)]
-    # Dedup by (entity, value, quote) keeping the highest-confidence
-    # attribute: extractors disagreeing with themselves about the
-    # relation for one pair ("Paris is the capital of France" ->
-    # capital/founded/location/headquarters) should contribute their
-    # best guess only, not every guess. Grammar candidates carry
-    # confidence 1.0, so grammar-first stage order still wins ties.
-    best_by_pair = {}
-    covered_gold_lines = set()
-    for cands, line_of in stages:
-        for cand in cands:
-            idx = line_of[id(cand)]
-            if idx in gold:
-                covered_gold_lines.add(idx)
-            pair = (cand["entity"], cand["value"], cand["quote"])
-            conf = cand.get("confidence", 1.0)
-            try:
-                conf_f = float(conf)
-            except (TypeError, ValueError):
-                conf_f = 1.0
-            prev = best_by_pair.get(pair)
-            if prev is None or conf_f > prev[0]:
-                best_by_pair[pair] = (conf_f, cand, idx)
-    cascade_cands, cascade_line_of = [], {}
-    for _conf, cand, idx in best_by_pair.values():
-        cascade_line_of[id(cand)] = idx
-        cascade_cands.append(cand)
-
-    gate = loom_gate.validate_candidates(
-        text, cascade_cands, known_attrs=KNOWN_ATTRS, threshold=0.5)
-    accepted = gate["accepted"]
-    rejected_by_reason = dict(sorted(
-        Counter(r["reason"] for r in gate["rejected"]).items()))
-    accepted_by_line = {}
-    for cand in accepted:
-        idx = cascade_line_of[id(cand)]
-        accepted_by_line.setdefault(idx, []).append(
-            _triple(cand["entity"], cand["attribute"], cand["value"]))
-    c_recall, c_precision, _c_facts, _ctp, c_fp = _score(
-        accepted_by_line, gold, gold_facts)
-    coverage = len(covered_gold_lines) / len(gold) if gold else 0.0
-
-    cascade = {
-        "coverage": _round4(coverage),
-        "recall": _round4(c_recall),
-        "precision": _round4(c_precision),
-        "false_facts": int(c_fp),
-        "accepted": int(len(accepted)),
-        "rejected_by_reason": rejected_by_reason,
-    }
-    if local_note:
-        cascade["local_note"] = local_note
-    return {
-        "lines": int(len(lines)),
-        "gold_facts": int(gold_facts),
-        "grammar": grammar_metrics,
-        "local": local_metrics,
-        "cascade": cascade,
-    }
-
-
-def main(argv=None):
-    p = argparse.ArgumentParser(prog="bench_docs",
-                                description="document-extraction cascade benchmark")
-    p.add_argument("--quick", action="store_true",
-                   help="smoke run on the first %d persons" % QUICK_PERSONS)
-    p.add_argument("--extractor", default="grammar", choices=["grammar", "local"],
-                   help="first cascade stage (default grammar)")
-    p.add_argument("--pretty", action="store_true", help="indent JSON output")
-    args = p.parse_args(argv)
-    result = run_bench_docs(quick=args.quick, extractor=args.extractor)
-    print(json.dumps(result, indent=2 if args.pretty else None, ensure_ascii=False))
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+    The result names the extractor and lists its stages, so a later cascade
+    (a local model for the lines the grammar missed, then an LLM) fits the same
+    shape without changing the numbers a caller already reads. This round has
+    one stage, the grammar, and its coverage is the number to move in round 16
+    (round-15 review).
+    """
+    ext = extractors.require(extractor)
+    path = path or CORPUS
+    t0 = time.time()
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"no corpus at {path}")
+    items = load_corpus(path)
+    per_doc = defaultdict(int)
+    lines = with_facts = 0
+    exp_total = got_total = false_total = missed_total = 0
+    missed, false_examples = [], []
+    for item in items:
+        lines += 1
+        per_doc[str(item.get("doc") or "corpus")] += 1
+        expected = {tuple(str(x) for x in t) for t in (item.get("facts") or [])}
+        prepared, _skipped, _kinds = loom_core.document_lines(str(item.get("text") or ""))
+        text = "\n".join(p[1] for p in prepared)
+        if ext.name == "local" and text:
+            from extractors import LocalExtractor
+            rows = LocalExtractor(threshold=0.5).extract(text)
+        else:
+            rows, _stats = loom_core.extract_text_facts(text, extractor=ext.name) if text else ([], {})
+        got = _triples(rows)
+        exp_total += len(expected)
+        got_total += len(got)
+        hits = got & expected
+        false_total += len(got - expected)
+        missed_total += len(expected - got)
+        if expected:
+            with_facts += 1
+            if len(got - expected) == 0 and len(expected - got) and len(missed) < 8:
+                missed.append({"text": item.get("text"), "missing": sorted(expected - got)})
+        for extra in sorted(got - expected):
+            if len(false_examples) < 8:
+                false_examples.append({"text": item.get("text"), "stored": list(extra)})
+        item["_hit"] = len(hits)
+        item["_exp"] = len(expected)
+    recall = (sum(min(i["_hit"], i["_exp"]) / i["_exp"] for i in items if i["_exp"]) / with_facts
+              if with_facts else 0.0)
+    precision = (exp_total - missed_total) / got_total if got_total else 1.0
+    coverage = round(with_facts / lines, 4) if lines else 0.0
+    stages = [{"name": ext.name, "tier": ext.tier, "lines_matched": with_facts,
+               "lines": lines, "coverage": coverage}]
+    return {"ok": True, "corpus": path, "extractor": ext.name,
+            "extractor_version": extractors.label(ext.name),
+            "stages": stages, "lines": lines, "documents": len(per_doc),
+            "lines_with_facts": with_facts,
+            "expected_facts": exp_total, "stored_facts": got_total,
+            "recall": round(recall, 4), "precision": round(precision, 4),
+            "false_facts": false_total, "missed_facts": missed_total,
+            "coverage": coverage,
+            "by_document": dict(sorted(per_doc.items())),
+            "missed": missed, "false_examples": false_examples,
+            "elapsed_s": round(time.time() - t0, 3)}

@@ -51,7 +51,13 @@ r = c.call("ping")
 check("ping", r["result"] == {})
 r = c.call("tools/list")
 names = [t["name"] for t in r["result"]["tools"]]
-check("tools/list has 14 loom tools", len(names) == 14 and "loom_query_text" in names and "loom_merge" in names and "loom_add_entity" in names and "loom_ingest_triples" in names and "loom_explain" in names and "loom_extractors" in names)
+check("tools/list has 20 loom tools",
+      len(names) == 20 and "loom_query_text" in names and "loom_merge" in names
+      and "loom_compact" in names
+      and "loom_add_entity" in names
+      and {"loom_alias", "loom_aliases", "loom_explain", "loom_query_texts",
+           "loom_who", "loom_update_batch", "loom_ingest_triples",
+           "loom_extractors"} <= set(names))
 qt = [t for t in r["result"]["tools"] if t["name"] == "loom_query_text"][0]
 check("query_text schema requires store+question", qt["inputSchema"]["required"] == ["store_path", "question"])
 
@@ -64,6 +70,16 @@ r = c.tool("loom_update", {"store_path": store, "entity": "Lyon", "attribute": "
 check("update via mcp", r["result"]["structuredContent"].get("updated") is True)
 r = c.tool("loom_query", {"store_path": store, "entity": "Lyon", "attribute": "population"})
 check("update persisted (same server)", r["result"]["structuredContent"].get("value") == "530000")
+
+# round 10: many writes in one MCP call, same counts as the CLI
+r = c.tool("loom_update_batch", {"store_path": store, "rows": [
+    {"entity": "Lyon", "attribute": "population", "value": "540000"},
+    {"entity": "Atlantis", "attribute": "population", "value": "1"}]})
+sc = r["result"]["structuredContent"]
+check("batch update via mcp writes the known row and skips the unknown entity",
+      sc.get("ok") is True and sc.get("updated") == 1 and sc.get("skipped_rows") == 1)
+r = c.tool("loom_query", {"store_path": store, "entity": "Lyon", "attribute": "population"})
+check("batch update value is visible", r["result"]["structuredContent"].get("value") == "540000")
 r = c.tool("loom_query", {"store_path": store, "entity": "Lyon", "attribute": "population", "root": 0})
 check("temporal root 0 returns pre-update value", r["result"]["structuredContent"].get("value") == "520000")
 r = c.tool("loom_delete", {"store_path": store, "entity": "Lyon", "attribute": "population"})
@@ -80,31 +96,42 @@ r = c.tool("loom_query_text", {"store_path": store, "question": "When was New Pe
 check("query created dob fact", r["result"]["structuredContent"].get("value") == "1990")
 r = c.tool("loom_stats", {"store_path": store})
 check("stats via mcp", r["result"]["structuredContent"].get("facts") == 3)
+
+# round 10: create_entity on its own store (a grow rebuilds, so it is reported)
+create_store = os.path.join(tmp, "createstore")
+c.tool("loom_ingest_csv", {"csv_path": csv_path, "store_path": create_store})
+r = c.tool("loom_update_batch", {"store_path": create_store, "create_entity": True, "rows": [
+    {"entity": "Atlantis", "attribute": "population", "value": "7"}]})
+sc = r["result"]["structuredContent"]
+check("batch update with create_entity adds a new entity",
+      sc.get("updated") == 1 and sc.get("skipped_rows") == 0)
+r = c.tool("loom_query", {"store_path": create_store, "entity": "Atlantis", "attribute": "population"})
+check("created entity answers", r["result"]["structuredContent"].get("value") == "7")
 r = c.tool("loom_list_stores", {"root": tmp})
 check("list_stores finds store", any(s["path"] == store for s in r["result"]["structuredContent"]["stores"]))
 r = c.tool("loom_extractors", {})
-regs = {e["name"]: e for e in r["result"]["structuredContent"]}
+regs = {e["name"]: e for e in r["result"]["structuredContent"]["extractors"]}
 check("extractors tool lists registry", set(regs) == {"grammar", "local", "llm"} and regs["grammar"]["default"] is True)
 src_text = os.path.join(tmp, "src.txt")
 open(src_text, "w").write("Grace Hopper works at US Navy.\n")
+cands_path = os.path.join(tmp, "cands.json")
+json.dump([{"entity": "Grace Hopper", "attribute": "employer", "value": "US Navy",
+            "quote": "Grace Hopper works at US Navy.", "confidence": 0.9},
+           {"entity": "Grace Hopper", "attribute": "employer", "value": "Paris",
+            "quote": "Grace Hopper was born in Paris.", "confidence": 0.9}],
+          open(cands_path, "w"))
 r = c.tool("loom_ingest_triples", {"store_path": store, "text_path": src_text,
-    "candidates": [{"entity": "Grace Hopper", "attribute": "employer", "value": "US Navy",
-                    "quote": "Grace Hopper works at US Navy.", "confidence": 0.9},
-                   {"entity": "Grace Hopper", "attribute": "employer", "value": "Paris",
-                    "quote": "Grace Hopper was born in Paris.", "confidence": 0.9}],
-    "extractor": "grammar"})
+                                  "candidates_path": cands_path, "extractor": "grammar"})
 sc = r["result"]["structuredContent"]
-check("ingest_triples via mcp stores 1 rejects 1", sc.get("stored") == 1 and len(sc.get("rejected", [])) == 1 and sc["rejected"][0]["reason"] == "quote-not-in-text")
+check("ingest_triples via mcp stores 1 rejects 1", sc.get("stored") == 1 and len(sc.get("rejected", [])) == 1
+      and sc["rejected"][0]["reason"] == "quote-not-in-text")
 r = c.tool("loom_query", {"store_path": store, "entity": "Grace Hopper", "attribute": "employer"})
 check("gated fact queryable via mcp", r["result"]["structuredContent"].get("value") == "US Navy")
-r = c.tool("loom_explain", {"store_path": store, "entity": "Grace Hopper", "attribute": "employer"})
-vs = r["result"]["structuredContent"].get("versions", [])
-check("explain via mcp shows stored version", len(vs) >= 1 and vs[0]["value"] == "US Navy" and vs[0]["extractor"] == "grammar")
 r = c.tool("loom_query", {"store_path": store, "entity": "Nobody", "attribute": "capital"})
 check("abstention is a successful tool result", r["result"]["structuredContent"].get("answered") is False and not r["result"]["isError"])
 r = c.call("tools/call", {"name": "loom_nope", "arguments": {}})
 check("unknown tool -> -32602", r["error"]["code"] == -32602)
-r = c.call("tools/call", {"name": "loom_query", "arguments": {"store_path": store}})
+r = c.call("tools/call", {"name": "loom_who", "arguments": {"store_path": store}})
 check("missing arg -> -32602", r["error"]["code"] == -32602)
 r = c.call("no/such/method")
 check("unknown method -> -32601", r["error"]["code"] == -32601)

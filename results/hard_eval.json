@@ -5,31 +5,31 @@
  "queries": 3941,
  "systems": {
   "LOOM": {
-   "acc": 0.775691448870845,
-   "lat_ms_p50": 0.3151893615722656,
-   "lat_ms_p99": 30.549097061157198,
+   "acc": 0.5683836589698046,
+   "lat_ms_p50": 15.775680541992188,
+   "lat_ms_p99": 31.07795715332029,
    "by_kind": {
-    "exact": 0.9324,
-    "initial": 0.3848,
+    "exact": 0.9246,
+    "initial": 0.0,
     "negation": 1.0,
-    "reversed": 0.9317,
-    "stated-lower": 0.896,
-    "surname": 0.1934,
-    "typo": 0.7951,
+    "reversed": 0.0,
+    "stated-lower": 0.8815,
+    "surname": 0.0,
+    "typo": 0.0,
     "unknown-attr": 0.995,
     "unknown-entity": 1.0
    }
   },
   "BM25": {
-   "acc": 0.35320984521695004,
+   "acc": 0.35473230144633344,
    "by_kind": {
     "exact": 0.6192,
-    "initial": 0.1079,
+    "initial": 0.1108,
     "negation": 0.0,
     "reversed": 0.5839,
     "stated-lower": 0.6329,
-    "surname": 0.0918,
-    "typo": 0.0797,
+    "surname": 0.0957,
+    "typo": 0.0854,
     "unknown-attr": 0.0,
     "unknown-entity": 0.0
    }
@@ -66,7 +66,7 @@
    "acc": 0.1415884293326567
   }
  },
- "loom_store_bytes": 29778904,
+ "loom_store_bytes": 9080658,
  "sqlite_db_bytes": 59842560,
  "doc_bytes": 14821433
 }

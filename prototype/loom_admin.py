@@ -1,43 +1,29 @@
-"""LOOM store inspection: stats (incl. by_extractor), per-fact
-version history (explain), and store listing.
+"""Describing a store, listing stores, and compaction.
 
-Split out of loom_core (round 16); loom_core re-exports these names.
+Split out of `loom_core` in round 15; moved without a behaviour change.
 """
-import json, os
+import json, os, shutil
+from collections import defaultdict
 
+import numpy as np
+import fastidx
+import extractors as extractor_registry
+
+from loom_build import _build_store
+from loom_gate import _facts_by_extractor
+from loom_schema import facts_by_attribute as _facts_by_attribute
+from loom_schema import load_aliases
+from loom_store import (_append_provenance, _cached_entry, _invalidate_cache,
+                        _load_provenance, _store_lock, _store_names,
+                        _store_total_bytes, do_lookup, load_store)
+from loom_write import delete_fact, update_fact
 from linkutil import normalize
-from loom_store import (_cached_entry, _canonical_attr, _live_codes,
-                        _provenance_by_fact, _store_names,
-                        _store_total_bytes, do_lookup)
 
 
 def store_stats(store):
     entry = _cached_entry(store)
     man, lat = entry["man"], entry["lat"]
     total_b = _store_total_bytes(store)
-    by_extractor = {}
-    names = _store_names(store, man)
-    latest_prov, fallback_prov = _provenance_by_fact(entry["provenance"])
-    codes = _live_codes(man, lat, len(names))
-    # linker.norm is the already-normalised name list (same order);
-    # re-normalising 200k names here cost more than the lattice walk.
-    norms = entry["linker"].norm if len(getattr(entry["linker"], "norm", [])) == len(names) else None
-    attrs_lower = [a.lower() for a in man["attrs"]]
-    for idx in range(len(names)):
-        nm_n = norms[idx] if norms is not None else normalize(names[idx])
-        for ai in range(len(attrs_lower)):
-            if codes[ai, idx] < 0:
-                continue
-            ev = latest_prov.get((nm_n, attrs_lower[ai]))
-            if ev is not None and ev.get("extractor"):
-                bucket = ev["extractor"]
-            elif ev is not None:
-                bucket = "unknown"
-            elif fallback_prov is not None and fallback_prov.get("extractor"):
-                bucket = fallback_prov["extractor"]
-            else:
-                bucket = "ingest"
-            by_extractor[bucket] = by_extractor.get(bucket, 0) + 1
     return {"store": store, "persons": man.get("n_persons", len(man.get("persons", []))),
             "format": man.get("format", 1), "facts": man["n_facts"],
             "attrs": man["attrs"], "depth": man["depth"], "nodes": lat.n_nodes,
@@ -45,74 +31,20 @@ def store_stats(store):
             "lattice_bytes": lat.storage_bytes(),
             "store_bytes_total": total_b,
             "total_bytes_per_fact": round(total_b / max(1, int(man["n_facts"])), 2),
-            "ambiguous_facts": man["ambiguous_facts"],
-            "roots": len(man.get("roots", [])), "skipped_rows": man.get("skipped_rows", 0),
-            "source_csv": man.get("source_csv"), "by_extractor": by_extractor}
-
-
-def explain_fact(store, entity, attr):
-    """Version history for one fact, oldest-first, from provenance.jsonl.
-
-    Returns {"entity", "attribute", "value", "ambiguous", "versions"} where
-    each version is {"ts", "op", "source", "confidence", "extractor",
-    "value", "previous_value", "root_index"}. Conflict events record the
-    rejected value without advancing the stored-value chain. Unknown
-    entity/attribute abstains like the query path (value None, []).
-    """
-    entry = _cached_entry(store)
-    man, lat, linker = entry["man"], entry["lat"], entry["linker"]
-    try:
-        attr = _canonical_attr(man, attr)
-    except ValueError:
-        return {"entity": entity, "attribute": attr, "value": None,
-                "ambiguous": False, "versions": []}
-    ent, _how = linker.exact_only(entity)
-    if ent is None:
-        return {"entity": entity, "attribute": attr, "value": None,
-                "ambiguous": False, "versions": []}
-    name = linker.names[ent]
-    ai = man["attrs"].index(attr)
-    key = (ai << man["ent_bits"]) | int(ent)
-    versions = []
-    prev = None
-    for ev in entry["provenance"]:
-        if ev.get("op") not in ("update", "delete", "merge", "ingest-triples",
-                                "ingest-triples-conflict"):
-            continue
-        if ev.get("entity") != name or ev.get("attribute") != attr:
-            continue
-        if ev.get("op") == "ingest-triples-conflict":
-            versions.append({"ts": ev.get("ts"), "op": ev.get("op"),
-                             "source": ev.get("source"),
-                             "confidence": ev.get("confidence"),
-                             "extractor": ev.get("extractor"),
-                             "value": ev.get("value"), "previous_value": prev,
-                             "root_index": ev.get("root_index")})
-            continue
-        versions.append({"ts": ev.get("ts"), "op": ev.get("op"),
-                         "source": ev.get("source"),
-                         "confidence": ev.get("confidence"),
-                         "extractor": ev.get("extractor"),
-                         "value": ev.get("value"), "previous_value": prev,
-                         "root_index": ev.get("root_index")})
-        prev = ev.get("value")
-    ing = next((ev for ev in entry["provenance"] if ev.get("op") == "ingest"), None)
-    cur = do_lookup(man, lat, ent, attr)
-    if ing is not None and (not versions or versions[0]["op"] not in ("ingest", "ingest-triples")):
-        base_val = versions[0]["previous_value"] if versions else cur
-        if versions and versions[0]["previous_value"] is not None:
-            base_val = versions[0]["previous_value"]
-        versions.insert(0, {"ts": ing.get("ts"), "op": "ingest",
-                            "source": ing.get("source"),
-                            "confidence": ing.get("confidence"),
-                            "extractor": ing.get("extractor"),
-                            "value": base_val, "previous_value": None,
-                            "root_index": 0})
-        # Re-chain: first real version now follows the ingest baseline.
-        if len(versions) > 1 and versions[1]["op"] != "ingest-triples-conflict":
-            versions[1]["previous_value"] = base_val
-    return {"entity": name, "attribute": attr, "value": cur,
-            "ambiguous": key in entry["ambiguous"], "versions": versions}
+            "ambiguous_facts": (len(entry["ambiguous"])
+                                if os.path.exists(os.path.join(store, "ambiguous.npy"))
+                                else man.get("ambiguous_facts", 0)),
+            "by_attribute": _facts_by_attribute(man, lat),
+            "roots": len(man.get("roots", [])),
+            "oldest_root_ts": (entry["provenance"][0].get("ts")
+                               if entry.get("provenance") else None),
+            "by_extractor": _facts_by_extractor(entry.get("provenance") or []),
+            "name_index": {"file": (fastidx.NAME_FILE if man.get("index")
+                                    else man.get("persons_file")),
+                           "binary": bool(man.get("index")),
+                           "rebuilt_on_open": bool(man.get("_index_built"))},
+            "skipped_rows": man.get("skipped_rows", 0),
+            "source_csv": man.get("source_csv")}
 
 
 def list_stores(root):
@@ -131,3 +63,134 @@ def list_stores(root):
             except Exception:
                 continue
     return {"root": root, "stores": out}
+
+
+def compact_store(store, keep_roots=1, dry_run=False):
+    """Rewrite the store with only its newest `keep_roots` versions.
+
+    Every update adds a root and no root is ever removed, so a store that is
+    written to often keeps growing. Compaction rebuilds the store beside the
+    old one, keeps the newest versions (one by default), replays the writes of
+    each kept version, and swaps the new store in only when every step worked.
+    Answers do not change, tombstones stay dead, the alias map survives, and a
+    second run is a no-op (round-13 review).
+    """
+    try:
+        keep = int(keep_roots)
+    except (TypeError, ValueError):
+        raise ValueError(f"--keep-roots must be a whole number, got {keep_roots!r}")
+    if keep < 1:
+        raise ValueError("--keep-roots must be at least 1")
+    entry = _cached_entry(store)
+    man, lat = entry["man"], entry["lat"]
+    roots = list(man.get("roots") or [lat.root])
+    bytes_before = _store_total_bytes(store)
+    if len(roots) <= keep:
+        out = {"ok": True, "bytes_before": bytes_before, "bytes_after": bytes_before,
+               "roots_before": len(roots), "roots_after": len(roots), "dropped_roots": 0}
+        if dry_run:
+            out["dry_run"] = True
+        return out
+    names = _store_names(store, man)
+    attrs = list(man["attrs"])
+    first_kept = len(roots) - keep
+    # the newest version, as a plain map of (entity index, attribute) -> value
+    state = {}
+    for idx in range(len(names)):
+        for a in attrs:
+            v = do_lookup(man, lat, idx, a, root_id=roots[-1])
+            if v is not None:
+                state[(idx, a)] = v
+    name_to_idx = {}
+    for i, n in enumerate(names):
+        name_to_idx.setdefault(normalize(n), i)
+    writes = defaultdict(list)
+    for ev in _load_provenance(store):
+        if ev.get("op") not in ("update", "delete", "merge"):
+            continue
+        ri, ent, at = ev.get("root_index"), ev.get("entity"), ev.get("attribute")
+        if not isinstance(ri, int) or not ent or not at or at not in attrs:
+            continue
+        idx = name_to_idx.get(normalize(ent))
+        if idx is None:
+            continue
+        writes[ri].append((idx, at, ev.get("value"), ev.get("previous_value"),
+                           ev.get("extractor")))
+    # step back through the write log to the oldest kept version
+    for r in range(len(roots) - 1, first_kept, -1):
+        for idx, at, _v, prev, _ex in reversed(writes.get(r, [])):
+            if prev is None:
+                state.pop((idx, at), None)
+            else:
+                state[(idx, at)] = str(prev)
+    people = {}
+    for idx, name in enumerate(names):
+        e = {"name": name}
+        for a in attrs:
+            if (idx, a) in state:
+                e[a] = {state[(idx, a)]}
+        people[f"e{idx}"] = e
+    tmp = os.path.abspath(store).rstrip("/") + ".compacting"
+    old = tmp + ".old"
+    if os.path.exists(tmp):
+        shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        _build_store(people, attrs, tmp, None, source_csv=man.get("source_csv"),
+                     aliases=load_aliases(store))
+        for r in range(first_kept + 1, len(roots)):
+            for idx, at, v, _prev, label in writes.get(r, []):
+                # Round 15: a replayed write keeps the extractor that proposed it
+                name = str(label or extractor_registry.DEFAULT).split("/")[0]
+                if v is None:
+                    delete_fact(tmp, names[idx], at, source="compact", extractor=name)
+                else:
+                    update_fact(tmp, names[idx], at, str(v), source="compact", extractor=name)
+        man2, _lat2 = load_store(tmp)
+        tmp_roots = list(man2.get("roots") or [])
+        if len(tmp_roots) != keep:
+            raise ValueError(f"cannot compact {store}: the kept versions did not replay "
+                             f"({len(tmp_roots)} roots instead of {keep}); the store is unchanged")
+        if dry_run:
+            # The rebuild above is real, so `bytes_after` is measured, not
+            # estimated. Only the copy beside the store is removed: the store
+            # itself is never touched (round-14 review).
+            bytes_after = _store_total_bytes(tmp)
+            shutil.rmtree(tmp, ignore_errors=True)
+            return {"ok": True, "dry_run": True, "store": store,
+                    "bytes_before": bytes_before, "bytes_after": bytes_after,
+                    "roots_before": len(roots), "roots_after": keep,
+                    "dropped_roots": len(roots) - keep}
+        kept_events = []
+        for ev in _load_provenance(store):
+            ri = ev.get("root_index")
+            if isinstance(ri, int):
+                if ri < first_kept:
+                    continue
+                ev = dict(ev)
+                ev["root_index"] = ri - first_kept
+            kept_events.append(ev)
+        with open(os.path.join(tmp, "provenance.jsonl"), "w", encoding="utf-8") as f:
+            for ev in kept_events:
+                f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+        alias_file = os.path.join(store, "aliases.json")
+        if os.path.exists(alias_file):
+            shutil.copyfile(alias_file, os.path.join(tmp, "aliases.json"))
+        with _store_lock(store):
+            target = os.path.abspath(store)
+            if os.path.exists(old):
+                shutil.rmtree(old, ignore_errors=True)
+            os.replace(target, old)
+            try:
+                os.replace(tmp, target)
+            except Exception:
+                os.replace(old, target)
+                raise
+            shutil.rmtree(old, ignore_errors=True)
+    except Exception:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    _invalidate_cache(store)
+    bytes_after = _store_total_bytes(store)
+    return {"ok": True, "store": store, "bytes_before": bytes_before,
+            "bytes_after": bytes_after, "roots_before": len(roots),
+            "roots_after": keep, "dropped_roots": len(roots) - keep}

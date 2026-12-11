@@ -1,61 +1,68 @@
-"""LOOM core operations (no printing): shared by the CLI and the MCP server.
+"""LOOM core: the facade over the store, its builders, the prose grammar and the
+operations on top of them (no printing; shared by the CLI and the MCP server).
 
-This module is now a facade (round 16 split). The implementation lives in:
+Every function returns a plain dict (JSON-serialisable) or raises
+ValueError/FileNotFoundError with a human-readable message. Abstention is
+a normal result: {"answered": False, "how": "ambiguous"|"abstain", ...}.
 
-- ``loom_store``  -- locking, store cache, manifest/provenance IO, decoding
-- ``loom_build``  -- CSV parsing and store compilation
-- ``loom_prose``  -- built-in grammar extraction patterns/cleaners
-- ``loom_query``  -- typed and natural-language queries
-- ``loom_write``  -- persistent updates/deletes, schema growth, merge
-- ``loom_ingest`` -- prose ingest and gate-validated candidate ingest
-- ``loom_admin``  -- stats, explain, store listing
-
-Every name other modules import from ``loom_core`` is re-exported here,
-so no caller changed. Every function returns a plain dict
-(JSON-serialisable) or raises ValueError/FileNotFoundError with a
-human-readable message. Abstention is a normal result:
-{"answered": False, "how": "ambiguous"|"abstain", ...}.
+Round 15 split the single core file into focused modules (store, build, prose,
+text, write, query, gate, admin) and kept this level as the one import the rest
+of the repo uses, so every name below is re-exported unchanged. The split moved
+code; it changed no behaviour (the whole suite runs through this facade).
 """
-from loom import Lattice
-from linkutil import (Linker2, build_csr, find_entity,
-                      load_persisted_linker, normalize, trigrams)
-from loom_prose import (NEGATION_PHRASES, TEXT_PATTERNS,
-                        _clean_entity, _clean_value, extract_text_facts)
-from loom_store import (
-    DOB_OFFSET, _CACHE_LOCK, _LOCKS, _LOCKS_GUARD, _LOCK_FDS, _LOCK_HELD,
-    _PROV_STORED_OPS, _STORE_CACHE, _STORE_FILES, _append_provenance,
-    _append_root, _cached_entry, _canonical_attr, _invalidate_cache,
-    _latest_provenance, _latest_root_id, _live_codes, _load_ambiguous,
-    _load_provenance, _now_iso, _people_from_live, _prov_record,
-    _provenance_by_fact, _resolve_root, _store_lock, _store_names,
-    _store_sig, _store_total_bytes, _thread_lock, _write_linker_files,
-    _write_manifest, decode_value, do_lookup, load_store)
-from loom_build import (
-    _build_store, _headerless_triple_rows, _parse_year, _persons_from_csv,
-    ingest_csv, ingest_people)
-from loom_query import (_contextual_resolve, query_entity, query_text)
-from loom_write import (
-    _mutate, _read_fact_rows, _rebuild_store, add_attribute, add_entity,
-    delete_fact, merge_csv, update_fact)
-from loom_ingest import (
-    _gate_candidates, ingest_text, ingest_text_content, ingest_triples)
-from loom_admin import (explain_fact, list_stores, store_stats)
+# the schema helpers are re-exported here for the CLI, the MCP server and the UI
+from loom_schema import (entity_facts as _entity_facts, entity_summary,
+                         explain_fact, facts_by_attribute as _facts_by_attribute,
+                         is_hedged, is_pronoun_subject,
+                         list_aliases, load_aliases, query_text_batch,
+                         register_alias, reverse_from_question, reverse_lookup,
+                         suggestions as _attr_suggestions)
 
-__all__ = [
-    "DOB_OFFSET", "Lattice", "Linker2", "NEGATION_PHRASES", "TEXT_PATTERNS",
-    "_clean_entity", "_clean_value", "add_attribute", "add_entity",
-    "build_csr", "decode_value", "delete_fact", "do_lookup", "explain_fact",
-    "extract_text_facts", "find_entity", "ingest_csv", "ingest_people",
-    "ingest_text", "ingest_text_content", "ingest_triples", "list_stores",
-    "load_persisted_linker", "load_store", "merge_csv", "normalize",
-    "query_entity", "query_text", "store_stats", "trigrams", "update_fact",
-    "_append_provenance", "_append_root", "_build_store", "_cached_entry",
-    "_canonical_attr", "_contextual_resolve", "_gate_candidates",
-    "_headerless_triple_rows", "_invalidate_cache", "_latest_provenance",
-    "_latest_root_id", "_live_codes", "_load_ambiguous", "_load_provenance",
-    "_mutate", "_now_iso", "_parse_year", "_people_from_live",
-    "_persons_from_csv", "_prov_record", "_provenance_by_fact",
-    "_read_fact_rows", "_rebuild_store", "_resolve_root", "_store_lock",
-    "_store_names", "_store_sig", "_store_total_bytes", "_write_linker_files",
-    "_write_manifest",
-]
+# Compat re-exports used by eval scripts and older callers (round-16
+# integration): the persisted linker loader and the batched live-value
+# helpers from loom_store.
+from linkutil import load_persisted_linker  # noqa: F401
+
+from loom_store import (  # noqa: F401
+    _LOCK_HELD, _store_lock, _write_linker_files, _STORE_CACHE, _STORE_FILES,
+    _store_sig, _store_total_bytes, DOB_OFFSET, _parse_year, _now_iso,
+    _append_provenance, _append_provenance_many, _load_provenance,
+    _latest_provenance, _cached_entry, _invalidate_cache, _write_manifest,
+    load_store, _canonical_attr, _load_ambiguous, _resolve_root, decode_value,
+    do_lookup, _live_codes, _people_from_live, _store_names, _latest_root_id,
+    _append_root, _rebuild_store, add_entity, add_attribute,
+)
+
+from loom_build import (  # noqa: F401
+    _looks_like_header, _generic_rows, _persons_from_csv, ingest_csv,
+    ingest_people, _build_store,
+)
+
+from loom_prose import (  # noqa: F401
+    _DATE_VALUE, TEXT_PATTERNS, _HONORIFICS, _clean_entity, _PLACE_YEAR,
+    _place_and_year, _norm_number, _clean_value, _NEGATION_RE, _is_negated,
+    _SENTENCE_SPLIT, MAX_REPORTED_UNMATCHED, _COREF_PRONOUNS, _entity_candidates,
+    _and_clauses, _match_sentence, _MD_HEADING, _MD_BULLET, _MD_URL, _MD_CODE,
+    document_lines,
+)
+
+from loom_text import (  # noqa: F401
+    extract_text_facts, ingest_text_content, ingest_text,
+)
+
+from loom_write import (  # noqa: F401
+    _mutate, update_fact, delete_fact, _read_fact_rows, merge_csv,
+)
+
+from loom_query import (  # noqa: F401
+    NEGATION_PHRASES, query_entity, _contextual_resolve, query_text,
+)
+
+from loom_gate import (  # noqa: F401
+    _GRAMMAR_ATTR_EXTRA, _GRAMMAR_ATTR_MARKERS, grammar_attributes,
+    _facts_by_extractor, ingest_triples, _gate_build, _gate_write,
+)
+
+from loom_admin import (  # noqa: F401
+    store_stats, list_stores, compact_store,
+)

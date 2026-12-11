@@ -7,14 +7,19 @@ stdout is reserved exclusively for protocol messages; logs go to stderr.
 
 Tools (all paths are filesystem paths on the machine running this server):
   loom_ingest_csv    compile a CSV (wikidata_people format or entity,attribute,value) into a store
-  loom_ingest_text   extract simple prose facts, then ingest (grammar, or local GLiNER2)
-  loom_ingest_triples gate-validated ingest of extractor candidates against source text
-  loom_query         exact entity+attribute lookup in a store
+  loom_ingest_text   extract simple prose facts, then ingest (grammar or local extractors)
+  loom_ingest_triples store proposed facts only when the source text proves them (gate)
+  loom_extractors    list registered extractors (installed/default/install hints)
+  loom_query         lookup by entity (+attribute), by entity alone, or by attribute + value (reverse)
+  loom_who           reverse lookup: every entity holding one value (alias-aware)
   loom_query_text    natural-question lookup (linker + lattice)
+  loom_query_texts   answer a list of natural questions in one call
   loom_update        persistent single-fact update (path-copying)
-  loom_delete         delete a fact (tombstone; old roots still answer)
-  loom_explain       version history (provenance) for one fact
-  loom_extractors    list registered extractors (installed/default/hints)
+  loom_update_batch  many updates in one call (rows or a CSV), same counts as the CLI
+  loom_compact       drop old roots (or dry_run to measure first)
+  loom_alias         register attribute aliases (one relation, one name)
+  loom_aliases       list the attribute aliases of a store
+  loom_explain       history of one fact (ingest/update/delete, oldest first)
   loom_stats         describe a store
   loom_list_stores   list stores under a root directory
 
@@ -29,6 +34,7 @@ Client config example (Claude Desktop / generic MCP client):
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import loom_core
+import loom_schema
 
 SERVER_NAME = "loom"
 SERVER_VERSION = "1.0.0"
@@ -59,86 +65,130 @@ def _schema(properties, required):
     return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
 
 
-def _threshold(a):
-    t = a.get("threshold")
-    return 0.5 if t is None else t
-
-
-def _ingest_text_tool(a):
-    text_path = check_path(a["text_path"], "text_path")
-    store = check_path(a["store_path"], "store_path")
-    extractor = a.get("extractor") or "grammar"
-    if extractor == "grammar":
-        return loom_core.ingest_text(text_path, store)
-    import loom_extract
-    with open(text_path, encoding="utf-8-sig") as f:
-        text = f.read()
-    candidates = loom_extract.get_extractor(extractor, threshold=_threshold(a)).extract(text)
-    return loom_core.ingest_triples(store, text=text, candidates=candidates,
-                                    extractor=extractor, threshold=_threshold(a))
-
-
-def _ingest_triples_tool(a):
-    store = check_path(a["store_path"], "store_path")
-    with open(check_path(a["text_path"], "text_path"), encoding="utf-8-sig") as f:
-        text = f.read()
-    return loom_core.ingest_triples(
-        store, text=text, candidates=a["candidates"],
-        extractor=a.get("extractor") or "grammar", threshold=_threshold(a),
-        source=a.get("source"))
-
-
 def _str(extra=None):
     d = {"type": "string"}
     if extra: d.update(extra)
     return d
 
 
+def _update_batch_tool(store, a):
+    """Many updates in one call: inline `rows` are written to a temp CSV and
+    handed to the same batch path the CLI uses, so the counts are identical."""
+    rows = a.get("rows") or []
+    path = a.get("csv_path")
+    tmp = None
+    if rows:
+        import csv as _csv, tempfile
+        fd, tmp = tempfile.mkstemp(suffix=".csv", prefix="loom_batch_")
+        with os.fdopen(fd, "w", newline="", encoding="utf-8") as f:
+            w = _csv.writer(f)
+            w.writerow(["entity", "attribute", "value"])
+            for r in rows:
+                w.writerow([r.get("entity", ""), r.get("attribute", ""), r.get("value", "")])
+        path = tmp
+    elif path:
+        check_path(path, "csv_path")
+    if not path:
+        raise ValueError("give rows: [{entity, attribute, value}], or csv_path")
+    try:
+        return loom_schema.update_batch(store, path, source=a.get("source"),
+                                        create_entity=bool(a.get("create_entity")),
+                                        create_attribute=bool(a.get("create_attribute")))
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
 TOOLS = {
     "loom_ingest_csv": (
         "Compile a CSV into a LOOM store. Accepts wikidata_people columns "
         "(person,personLabel,birthPlaceLabel,employerLabel,dob) or generic "
-        "triples (entity,attribute,value). Returns ingest summary.",
+        "triples (entity,attribute,value), with or without a header row. "
+        "Returns ingest summary.",
         _schema({"csv_path": _str(), "store_path": _str(),
-                 "max_persons": {"type": "integer"}}, ["csv_path", "store_path"]),
+                 "max_persons": {"type": "integer"},
+                 "extractor": _str({"description": "extractor that proposed the facts (default grammar)"})},
+                ["csv_path", "store_path"]),
         lambda a: loom_core.ingest_csv(
             check_path(a["csv_path"], "csv_path"), check_path(a["store_path"], "store_path"),
-            a.get("max_persons")),
+            a.get("max_persons"), extractor=a.get("extractor") or "grammar"),
     ),
     "loom_ingest_text": (
         "Extract facts from simple prose lines (born in / works at / employed by / "
         "possessive-is / is-a patterns, or 'entity | attribute | value' lines), "
         "then ingest them into a new store. Unmatched lines are counted, not guessed. "
-        "With extractor='local' (GLiNER2, optional extra), candidates go through "
-        "the gate and merge into an existing store without overwriting proven facts.",
+        "Set resolve_pronouns to attach he/she/they/it to the one subject of the "
+        "sentence before it in the same paragraph (off by default).",
         _schema({"text_path": _str(), "store_path": _str(),
-                 "extractor": _str({"description": "'grammar' (default) or 'local'"}),
-                 "threshold": {"type": "number", "description": "minimum candidate confidence for non-grammar extractors"}},
+                 "resolve_pronouns": {"type": "boolean",
+                                     "description": "resolve he/she/they/it to the prior sentence's subject"},
+                 "extractor": _str({"description": "extractor that reads the text (default grammar)"}),
+                 "min_confidence": {"type": "number",
+                                    "description": "local extractor: reject candidates below this confidence (default 0.6)"}},
                 ["text_path", "store_path"]),
-        _ingest_text_tool,
+        lambda a: loom_core.ingest_text(
+            check_path(a["text_path"], "text_path"), check_path(a["store_path"], "store_path"),
+            resolve_pronouns=bool(a.get("resolve_pronouns")),
+            extractor=a.get("extractor") or "grammar",
+            min_confidence=a.get("min_confidence") if a.get("min_confidence") is not None else 0.6),
     ),
     "loom_ingest_triples": (
-        "Gate-validated ingest: store extractor candidates only when each "
-        "candidate's quote is verbatim source text containing the entity "
-        "and value. Accepted facts never overwrite a different stored "
-        "value (conflicts are recorded and mark the fact multi_valued). "
-        "Candidates are objects {entity, attribute, value, quote, confidence}.",
-        _schema({"store_path": _str(), "text_path": _str(),
-                 "candidates": {"type": "array", "items": {"type": "object"}},
-                 "extractor": _str({"description": "extractor label recorded in provenance"}),
-                 "threshold": {"type": "number"},
-                 "source": _str()}, ["store_path", "text_path", "candidates"]),
-        _ingest_triples_tool,
+        "Store proposed facts only when the source text proves them: each "
+        "candidate {entity, attribute, value, quote, confidence?} must have "
+        "its quote verbatim in the text file, entity and value inside the "
+        "quote, and no negation/hedge/question/pronoun. A candidate that "
+        "contradicts a stored value never overwrites it.",
+        _schema({"text_path": _str(), "candidates_path": _str(), "store_path": _str(),
+                 "create_attribute": {"type": "boolean",
+                                      "description": "add an attribute the store does not know instead of rejecting it"},
+                 "extractor": _str({"description": "extractor that proposed the candidates (default grammar)"}),
+                 "min_confidence": {"type": "number", "description": "reject candidates below this confidence (default 0.6)"}},
+                ["text_path", "candidates_path", "store_path"]),
+        lambda a: loom_core.ingest_triples(
+            check_path(a["text_path"], "text_path"),
+            check_path(a["candidates_path"], "candidates_path"),
+            check_path(a["store_path"], "store_path"),
+            create_attribute=bool(a.get("create_attribute")),
+            extractor=a.get("extractor") or "grammar",
+            min_confidence=a.get("min_confidence") if a.get("min_confidence") is not None else 0.6),
+    ),
+    "loom_extractors": (
+        "List the registered extractors: which exist, which are installed, "
+        "the default, and install hints for the rest.",
+        _schema({}, []),
+        lambda a: __import__("extractors").describe(),
     ),
     "loom_query": (
-        "Exact lookup in a LOOM store: entity name + attribute name. "
-        "Returns {answered, how, entity, attribute, value}; answered=false "
-        "means the linker abstained (ambiguous/unknown) -- do not guess.",
+        "Look up a LOOM store. Give entity + attribute for \"what is X's Y\". "
+        "Give entity alone for every fact stored about that entity. Give "
+        "attribute + value for the reverse question \"which entities have "
+        "this value\"; that answer carries {answered, attribute, value, "
+        "entities} with the entity names sorted. answered=false means there "
+        "is no answer -- how is 'abstain'/'ambiguous' for an unknown or "
+        "duplicated entity, 'ambiguous' with multi_valued=true when the fact "
+        "holds several values, 'missing-value' when no entity holds the "
+        "value, and 'unknown-attribute' (with the available attribute list "
+        "plus close-name suggestions) for an attribute the store does not "
+        "have. A registered alias is accepted as the attribute name. Do not "
+        "guess.",
         _schema({"store_path": _str(), "entity": _str(), "attribute": _str(),
+                 "value": _str({"description": "reverse lookup: every entity holding this value (needs attribute)"}),
                  "root": {"type": "integer", "description": "temporal root index (0 = ingest snapshot); omit for latest"}},
-                ["store_path", "entity", "attribute"]),
-        lambda a: loom_core.query_entity(
-            check_path(a["store_path"], "store_path"), a["entity"], a["attribute"], root_index=a.get("root")),
+                ["store_path"]),
+        lambda a: _query_tool(check_path(a["store_path"], "store_path"), a),
+    ),
+    "loom_who": (
+        "Reverse lookup: every entity that holds this value for this attribute, "
+        "for example \"who works at Google\". Returns {answered, attribute, "
+        "value, entities} with sorted entity names. An unknown value abstains "
+        "with answered=false and how='missing-value'.",
+        _schema({"store_path": _str(), "attribute": _str(), "value": _str()},
+                ["store_path", "attribute", "value"]),
+        lambda a: loom_core.reverse_lookup(check_path(a["store_path"], "store_path"),
+                                           a["attribute"], a["value"]),
     ),
     "loom_query_text": (
         "Natural-question lookup: links the mentioned entity, parses the "
@@ -164,6 +214,24 @@ TOOLS = {
             check_path(a["store_path"], "store_path"), a["entity"], a["attribute"], a["value"],
             create_entity=bool(a.get("create_entity")), create_attribute=bool(a.get("create_attribute")),
             source=a.get("source"), confidence=a.get("confidence")),
+    ),
+    "loom_update_batch": (
+        "Apply many single-fact updates in one call: one store load, one new root, "
+        "one write event per row. Give `rows` (a list of {entity, attribute, "
+        "value}) or a `csv_path`. A malformed row, an unknown entity or an "
+        "unknown attribute is skipped and counted unless create_entity / "
+        "create_attribute is true. Returns {ok, updated, skipped_rows, "
+        "root_index} — the same counts as `loom update-batch`.",
+        _schema({"store_path": _str(),
+                 "rows": {"type": "array", "description": "facts to write, in order",
+                          "items": _schema({"entity": _str(), "attribute": _str(), "value": _str()},
+                                           ["entity", "attribute", "value"])},
+                 "csv_path": _str({"description": "entity,attribute,value CSV, instead of rows"}),
+                 "create_entity": {"type": "boolean", "description": "add an unknown entity first"},
+                 "create_attribute": {"type": "boolean", "description": "add an unknown attribute first"},
+                 "source": _str({"description": "provenance source label recorded per fact"})},
+                ["store_path"]),
+        lambda a: _update_batch_tool(check_path(a["store_path"], "store_path"), a),
     ),
     "loom_add_entity": (
         "Append a new entity to a store without recompiling (rebuilds only "
@@ -195,33 +263,86 @@ TOOLS = {
         lambda a: loom_core.delete_fact(
             check_path(a["store_path"], "store_path"), a["entity"], a["attribute"]),
     ),
-    "loom_explain": (
-        "Version history for one fact from provenance: every update/delete/"
-        "merge/ingest-triples version oldest-first, including rejected "
-        "conflict values, each with source, confidence and extractor.",
-        _schema({"store_path": _str(), "entity": _str(), "attribute": _str()},
-                ["store_path", "entity", "attribute"]),
-        lambda a: loom_core.explain_fact(
-            check_path(a["store_path"], "store_path"), a["entity"], a["attribute"]),
-    ),
-    "loom_extractors": (
-        "List registered text extractors (grammar installed/default, local "
-        "GLiNER2 when the [extract] extra is installed, llm declared only) "
-        "with install hints.",
-        _schema({}, []),
-        lambda a: __import__("loom_extract").extractors(),
-    ),
     "loom_stats": (
         "Describe a LOOM store: persons, facts, attributes, depth, nodes, bytes/fact.",
         _schema({"store_path": _str()}, ["store_path"]),
         lambda a: loom_core.store_stats(check_path(a["store_path"], "store_path")),
+    ),
+    "loom_compact": (
+        "Keep only the newest versions of a LOOM store and drop the old roots, so a "
+        "store that is written to often stops growing. Answers do not change, a "
+        "deleted fact stays deleted, the alias map survives, and a second run is a "
+        "no-op that reports dropped_roots 0. keep_roots defaults to 1 (newest only). "
+        "dry_run measures bytes_before, bytes_after and dropped_roots and changes "
+        "nothing on disk.",
+        _schema({"store_path": _str(),
+                 "keep_roots": {"type": "integer",
+                                "description": "versions to keep, newest last (default 1)"},
+                 "dry_run": {"type": "boolean",
+                             "description": "report the result and change nothing"}},
+                ["store_path"]),
+        lambda a: loom_core.compact_store(check_path(a["store_path"], "store_path"),
+                                          keep_roots=int(a.get("keep_roots") or 1),
+                                          dry_run=bool(a.get("dry_run"))),
     ),
     "loom_list_stores": (
         "List LOOM stores (directories containing manifest.json) under a root directory.",
         _schema({"root": _str()}, ["root"]),
         lambda a: loom_core.list_stores(check_path(a["root"], "root")),
     ),
+    "loom_alias": (
+        "Register synonyms for one attribute, so every writer lands on the same "
+        "canonical attribute name. A clash with another attribute is an error, "
+        "never a silent overwrite.",
+        _schema({"store_path": _str(), "attribute": _str(),
+                 "aliases": {"type": "array", "items": {"type": "string"},
+                             "description": "alias names for this attribute"}},
+                ["store_path", "attribute", "aliases"]),
+        lambda a: loom_core.register_alias(check_path(a["store_path"], "store_path"),
+                                           a["attribute"], a["aliases"]),
+    ),
+    "loom_aliases": (
+        "List the attribute aliases of a store (alias -> attribute and attribute -> aliases).",
+        _schema({"store_path": _str()}, ["store_path"]),
+        lambda a: loom_core.list_aliases(check_path(a["store_path"], "store_path")),
+    ),
+    "loom_explain": (
+        "History of one fact: one entry per write (ingest/update/delete) with its "
+        "value, root index and timestamp, oldest first. An unknown fact returns "
+        "an empty history, not an error.",
+        _schema({"store_path": _str(), "entity": _str(), "attribute": _str()},
+                ["store_path", "entity", "attribute"]),
+        lambda a: loom_core.explain_fact(check_path(a["store_path"], "store_path"),
+                                         a["entity"], a["attribute"]),
+    ),
+    "loom_query_texts": (
+        "Answer a list of natural questions in one call (one store load). Returns "
+        "{results: [...]} in the same order; each result carries its question.",
+        _schema({"store_path": _str(),
+                 "questions": {"type": "array", "items": {"type": "string"},
+                               "description": "questions to answer, in order"}},
+                ["store_path", "questions"]),
+        lambda a: loom_core.query_text_batch(check_path(a["store_path"], "store_path"),
+                                             a["questions"]),
+    ),
 }
+
+
+def _query_tool(store, a):
+    """One tool for the three lookup shapes: entity+attribute, entity alone,
+    attribute+value (reverse). The arguments decide which one runs."""
+    entity, attr, value = a.get("entity"), a.get("attribute"), a.get("value")
+    if entity is not None and value is not None:
+        raise ValueError("use either entity or value, not both")
+    if value is not None:
+        if not attr:
+            raise ValueError("value needs attribute: it answers 'which entities have this value'")
+        return loom_core.reverse_lookup(store, attr, value, root_index=a.get("root"))
+    if entity is None:
+        raise ValueError("either entity or value is required")
+    if not attr:
+        return loom_core.entity_summary(store, entity, root_index=a.get("root"))
+    return loom_core.query_entity(store, entity, attr, root_index=a.get("root"))
 
 
 def tools_list():
